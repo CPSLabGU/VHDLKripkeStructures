@@ -188,44 +188,62 @@ actor JobProcessor {
         }
         try? FileHandle.standardOutput.synchronize()
         showJobsLeft()
-        let workerCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
-        // swiftlint:disable:next closure_body_length
-        await withTaskGroup(of: JobExpansion.self) { group in
-            while !self.jobs.isEmpty || inFlight > 0 {
-                while inFlight < workerCount, let job = self.jobs.popLast() {
-                    guard dispatchedNodes.insert(Node(node: job.node, arrangement: job.arrangement)).inserted
-                    else {
+        #if canImport(Metal)
+        func reportGPUProgress(pending: Int, processed: Int) {
+            inFlight = pending
+            jobsProcessed = processed
+            showJobsLeft()
+        }
+        let runOnCPU = await !self.expandOnGPU(
+            arrangement: arrangement,
+            kripkeStructures: kripkeStructures,
+            progress: reportGPUProgress
+        )
+        #else
+        let runOnCPU = true
+        #endif
+        if runOnCPU {
+            let workerCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
+            // swiftlint:disable:next closure_body_length
+            await withTaskGroup(of: JobExpansion.self) { group in
+                while !self.jobs.isEmpty || inFlight > 0 {
+                    while inFlight < workerCount, let job = self.jobs.popLast() {
+                        guard
+                            dispatchedNodes.insert(Node(node: job.node, arrangement: job.arrangement))
+                                .inserted
+                        else {
+                            showJobsLeft()
+                            continue
+                        }
+                        jobsProcessed += 1
+                        inFlight += 1
+                        group.addTask {
+                            JobExpansion(
+                                job: job,
+                                arrangement: arrangement,
+                                kripkeStructures: kripkeStructures
+                            )
+                        }
                         showJobsLeft()
-                        continue
                     }
-                    jobsProcessed += 1
-                    inFlight += 1
-                    group.addTask {
-                        JobExpansion(
-                            job: job,
-                            arrangement: arrangement,
-                            kripkeStructures: kripkeStructures
-                        )
+                    guard let result = await group.next() else {
+                        break
                     }
-                    showJobsLeft()
-                }
-                guard let result = await group.next() else {
-                    break
-                }
-                guard !result.jobs.isEmpty, !result.edges.isEmpty else {
-                    fatalError("Result for source node contains no jobs or edges: \(result.sourceNode)")
-                }
-                inFlight -= 1
-                self.nodes.insert(result.sourceNode)
-                self.jobs.append(
-                    contentsOf: result.jobs.filter {
-                        !dispatchedNodes.contains(Node(node: $0.node, arrangement: $0.arrangement))
+                    guard !result.jobs.isEmpty, !result.edges.isEmpty else {
+                        fatalError("Result for source node contains no jobs or edges: \(result.sourceNode)")
                     }
-                )
-                guard self.allEdges[result.sourceNode] == nil else {
-                    fatalError("Edges for source node \(result.sourceNode) already exist")
+                    inFlight -= 1
+                    self.nodes.insert(result.sourceNode)
+                    self.jobs.append(
+                        contentsOf: result.jobs.filter {
+                            !dispatchedNodes.contains(Node(node: $0.node, arrangement: $0.arrangement))
+                        }
+                    )
+                    guard self.allEdges[result.sourceNode] == nil else {
+                        fatalError("Edges for source node \(result.sourceNode) already exist")
+                    }
+                    self.allEdges[result.sourceNode] = result.edges
                 }
-                self.allEdges[result.sourceNode] = result.edges
             }
         }
         showJobsLeft(force: true)
