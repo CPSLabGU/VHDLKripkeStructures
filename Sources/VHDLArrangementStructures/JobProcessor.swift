@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(Metal)
-import Metal
-#endif
 import VHDLKripkeStructures
 import VHDLMachines
 import VHDLParsing
@@ -35,41 +32,6 @@ actor JobProcessor {
             arrangement: Arrangement,
             kripkeStructures: [MachineInstance: KripkeStructure]
         ) {
-            let globalProperties = job.globalProperties
-            self.init(job: job, arrangement: arrangement, kripkeStructures: kripkeStructures) {
-                index,
-                _,
-                edge in
-                edge.hasSameGlobals(
-                    instance: job.node.instances[index],
-                    previousState: job.node.nodes[index].properties,
-                    globals: globalProperties,
-                    arrangement: arrangement
-                )
-            }
-        }
-
-        /// Compute the expansion using a precomputed validity mask for each instance's edges.
-        init(
-            job: Job,
-            arrangement: Arrangement,
-            kripkeStructures: [MachineInstance: KripkeStructure],
-            validEdges: [[Bool]]
-        ) {
-            self.init(
-                job: job,
-                arrangement: arrangement,
-                kripkeStructures: kripkeStructures
-            ) { index, edgeIndex, _ in validEdges[index][edgeIndex] }
-        }
-
-        /// Compute the expansion, keeping edges of instance `i` at position `j` where `isValid(i, j, edge)`.
-        private init(
-            job: Job,
-            arrangement: Arrangement,
-            kripkeStructures: [MachineInstance: KripkeStructure],
-            isValid: (Int, Int, Edge) -> Bool
-        ) {
             let sourceNode = Node(node: job.node, arrangement: arrangement)
             let structures = job.node.instances.compactMap { kripkeStructures[$0] }
             guard structures.count == job.node.instances.count else {
@@ -90,12 +52,19 @@ actor JobProcessor {
                 fatalError("Edges are either empty or have inconsistent costs for combined node \(job)")
             }
             let cost = edges[0][0].cost
+            let globalProperties = job.globalProperties
             let scopedNodes = edges.indices.map { index in
                 edges[index]
-                    .enumerated()
-                    .filter { isValid(index, $0.offset, $0.element) }
+                    .filter {
+                        $0.hasSameGlobals(
+                            instance: job.node.instances[index],
+                            previousState: job.node.nodes[index].properties,
+                            globals: globalProperties,
+                            arrangement: arrangement
+                        )
+                    }
                     .map {
-                        ScopedNode(instance: job.node.instances[index], node: $0.element.target)
+                        ScopedNode(instance: job.node.instances[index], node: $0.target)
                     }
             }
             let jobs: [Job]
@@ -219,97 +188,46 @@ actor JobProcessor {
         }
         try? FileHandle.standardOutput.synchronize()
         showJobsLeft()
-        func merge(_ result: JobExpansion) {
-            guard !result.jobs.isEmpty, !result.edges.isEmpty else {
-                fatalError("Result for source node contains no jobs or edges: \(result.sourceNode)")
-            }
-            self.nodes.insert(result.sourceNode)
-            self.jobs.append(
-                contentsOf: result.jobs.filter {
-                    !dispatchedNodes.contains(Node(node: $0.node, arrangement: $0.arrangement))
-                }
-            )
-            guard self.allEdges[result.sourceNode] == nil else {
-                fatalError("Edges for source node \(result.sourceNode) already exist")
-            }
-            self.allEdges[result.sourceNode] = result.edges
-        }
+        let workerCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
         // swiftlint:disable:next closure_body_length
-        func processOnCPU() async {
-            let workerCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
-            await withTaskGroup(of: JobExpansion.self) { group in
-                while !self.jobs.isEmpty || inFlight > 0 {
-                    while inFlight < workerCount, let job = self.jobs.popLast() {
-                        guard
-                            dispatchedNodes.insert(Node(node: job.node, arrangement: job.arrangement))
-                                .inserted
-                        else {
-                            showJobsLeft()
-                            continue
-                        }
-                        jobsProcessed += 1
-                        inFlight += 1
-                        group.addTask {
-                            JobExpansion(
-                                job: job,
-                                arrangement: arrangement,
-                                kripkeStructures: kripkeStructures
-                            )
-                        }
-                        showJobsLeft()
-                    }
-                    guard let result = await group.next() else {
-                        break
-                    }
-                    inFlight -= 1
-                    merge(result)
-                }
-            }
-        }
-        #if canImport(Metal)
-        if let filter = GPUEdgeFilter(arrangement: arrangement, kripkeStructures: kripkeStructures) {
-            print("Using GPU")
-            let batchSize = 4096
-            while !self.jobs.isEmpty {
-                var batch: [Job] = []
-                while batch.count < batchSize, let job = self.jobs.popLast() {
+        await withTaskGroup(of: JobExpansion.self) { group in
+            while !self.jobs.isEmpty || inFlight > 0 {
+                while inFlight < workerCount, let job = self.jobs.popLast() {
                     guard dispatchedNodes.insert(Node(node: job.node, arrangement: job.arrangement)).inserted
                     else {
+                        showJobsLeft()
                         continue
                     }
-                    batch.append(job)
-                }
-                guard !batch.isEmpty else {
-                    showJobsLeft()
-                    continue
-                }
-                jobsProcessed += batch.count
-                inFlight = batch.count
-                showJobsLeft()
-                guard let masks = filter.validEdges(for: batch) else {
-                    fatalError("Failed to evaluate edge validity on the GPU.")
-                }
-                for (job, mask) in zip(batch, masks) {
-                    merge(
+                    jobsProcessed += 1
+                    inFlight += 1
+                    group.addTask {
                         JobExpansion(
                             job: job,
                             arrangement: arrangement,
-                            kripkeStructures: kripkeStructures,
-                            validEdges: mask
+                            kripkeStructures: kripkeStructures
                         )
-                    )
-                    inFlight -= 1
+                    }
+                    showJobsLeft()
                 }
-                showJobsLeft()
+                guard let result = await group.next() else {
+                    break
+                }
+                guard !result.jobs.isEmpty, !result.edges.isEmpty else {
+                    fatalError("Result for source node contains no jobs or edges: \(result.sourceNode)")
+                }
+                inFlight -= 1
+                self.nodes.insert(result.sourceNode)
+                self.jobs.append(
+                    contentsOf: result.jobs.filter {
+                        !dispatchedNodes.contains(Node(node: $0.node, arrangement: $0.arrangement))
+                    }
+                )
+                guard self.allEdges[result.sourceNode] == nil else {
+                    fatalError("Edges for source node \(result.sourceNode) already exist")
+                }
+                self.allEdges[result.sourceNode] = result.edges
             }
-        } else {
-            print("GPU not available, falling back to CPU")
-            await processOnCPU()
         }
-        #else
-        print("Using CPU")
-        await processOnCPU()
-        #endif
         showJobsLeft(force: true)
         FileHandle.standardOutput.write(Data("\n".utf8))
         print("...Done!")
