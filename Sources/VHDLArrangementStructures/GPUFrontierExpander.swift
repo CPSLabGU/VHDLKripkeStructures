@@ -794,7 +794,7 @@ final class GPUFrontierExpander {
         guard self.tableCapacity < 2 * needed else {
             return
         }
-        let capacity = 1 << (Int.bitWidth - (4 * needed - 1).leadingZeroBitCount)
+        let capacity = 1 << (Int.bitWidth - (2 * needed - 1).leadingZeroBitCount)
         self.tableId = self.makeBuffer(length: capacity * 4)
         self.tableKey = self.makeBuffer(length: capacity * 8)
         self.claim = self.makeBuffer(length: capacity * 4)
@@ -836,7 +836,11 @@ final class GPUFrontierExpander {
     /// Allocate a zero-copy shared buffer.
     private func makeBuffer(length: Int) -> MTLBuffer {
         guard let buffer = self.device.makeBuffer(length: max(length, 4), options: .storageModeShared) else {
-            fatalError("Failed to allocate \(length) bytes on the GPU.")
+            fatalError(
+                "Failed to allocate \(length) bytes on the GPU "
+                    + "(max buffer length \(self.device.maxBufferLength), "
+                    + "discovered nodes \(self.nodeCount))."
+            )
         }
         return buffer
     }
