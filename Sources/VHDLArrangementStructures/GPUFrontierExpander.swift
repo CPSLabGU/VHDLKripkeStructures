@@ -321,6 +321,8 @@ final class GPUFrontierExpander {
     /// The cost of the first edge leaving each node of the first instance.
     let leadCosts: [Cost?]
 
+    // swiftlint:disable missing_docs
+
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let countPipeline: MTLComputePipelineState
@@ -359,10 +361,14 @@ final class GPUFrontierExpander {
     private let candDst: MTLBuffer
     private let candProbe: MTLBuffer
 
+    // swiftlint:enable missing_docs
+
     /// The number of combined nodes discovered so far.
     private var nodeCount: Int {
         Int(self.counter.contents().load(as: UInt32.self))
     }
+
+    // swiftlint:disable cyclomatic_complexity
 
     /// Create the expander, returning `nil` when the arrangement or hardware is unsupported.
     init?(arrangement: Arrangement, kripkeStructures: [MachineInstance: KripkeStructure]) {
@@ -540,6 +546,7 @@ final class GPUFrontierExpander {
                 return device2.makeBuffer(length: MemoryLayout<T>.stride, options: .storageModeShared)
             }
             return array.withUnsafeBytes {
+                // swiftlint:disable:next force_unwrapping
                 device2.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
             }
         }
@@ -609,6 +616,8 @@ final class GPUFrontierExpander {
         self.candDst = candDst
         self.candProbe = candProbe
     }
+
+    // swiftlint:enable cyclomatic_complexity
 
     /// The packed key of a combined node, or `nil` if it contains nodes unknown to the expander.
     func key(for node: CombinedNode) -> UInt64? {
@@ -749,7 +758,8 @@ final class GPUFrontierExpander {
         }
     }
 
-    /// Insert the candidates in `candKey` into the visited table, writing each candidate's node id to `candDst`.
+    /// Insert the candidates in `candKey` into the visited table, writing each candidate's node id to
+    /// `candDst`.
     private func deduplicate(count: Int) {
         guard count > 0 else {
             return
@@ -881,6 +891,5 @@ final class GPUFrontierExpander {
     }
 
 }
-
-// swiftlint:enable file_length type_body_length function_body_length
 #endif
+// swiftlint:enable file_length type_body_length function_body_length
