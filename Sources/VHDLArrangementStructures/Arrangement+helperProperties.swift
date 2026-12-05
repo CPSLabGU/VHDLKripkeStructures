@@ -15,28 +15,40 @@ extension Arrangement {
 
     /// The renamed external variables in each machine.
     var externalMappings: [MachineInstanceName: [ArrangementVariableName: MachineVariableName]] {
-        Dictionary(
-            uniqueKeysWithValues: self.machines.map {
-                let mappings = $0.value.mappings.filter { externalVariablesSet.contains($0.source) }
-                let mappingsDictionary = Dictionary(
-                    uniqueKeysWithValues: (mappings.map { ($0.source, $0.destination) })
-                )
-                return ($0.key.name, mappingsDictionary)
-            }
-        )
+        let machines = self.machines.map {
+            let mappings = $0.value.mappings.filter { externalVariablesSet.contains($0.source) }
+            let mappingsDictionary = Dictionary(
+                uniqueKeysWithValues: (mappings.map { ($0.source, $0.destination) })
+            )
+            return ($0.key.name, mappingsDictionary)
+        }
+        let arrangements = self.arrangements.map {
+            let mappings = $0.value.mappings.filter { externalVariablesSet.contains($0.source) }
+            let mappingsDictionary = Dictionary(
+                uniqueKeysWithValues: (mappings.map { ($0.source, $0.destination) })
+            )
+            return ($0.key.name, mappingsDictionary)
+        }
+        return Dictionary(uniqueKeysWithValues: machines + arrangements)
     }
 
     /// The reverse relationship of `externalMappings`.
     var reverseExternalMappings: [MachineInstanceName: [MachineVariableName: ArrangementVariableName]] {
-        Dictionary(
-            uniqueKeysWithValues: self.machines.map {
-                let mappings = $0.value.mappings.filter { externalVariablesSet.contains($0.source) }
-                let reverseMappings = Dictionary(
-                    uniqueKeysWithValues: (mappings.map { ($0.destination, $0.source) })
-                )
-                return ($0.key.name, reverseMappings)
-            }
-        )
+        let machines = self.machines.map {
+            let mappings = $0.value.mappings.filter { externalVariablesSet.contains($0.source) }
+            let reverseMappings = Dictionary(
+                uniqueKeysWithValues: (mappings.map { ($0.destination, $0.source) })
+            )
+            return ($0.key.name, reverseMappings)
+        }
+        let arrangements = self.arrangements.map {
+            let mappings = $0.value.mappings.filter { externalVariablesSet.contains($0.source) }
+            let reverseMappings = Dictionary(
+                uniqueKeysWithValues: (mappings.map { ($0.destination, $0.source) })
+            )
+            return ($0.key.name, reverseMappings)
+        }
+        return Dictionary(uniqueKeysWithValues: machines + arrangements)
     }
 
     /// The starting state of the global variables.
@@ -47,10 +59,25 @@ extension Arrangement {
         return Dictionary(uniqueKeysWithValues: globals)
     }
 
-    /// Fetch the external varible definitions for a machine instance.
-    func externals(instance: MachineInstance) -> [MachineVariableName: PortSignal] {
+    /// All instances including machines and sub-arrangements.
+    var allInstances: [LLFSMInstance] {
+        let machineInstances = Array(self.machines.keys)
+        let arrangementInstances = Array(self.arrangements.keys)
+        guard Set(machineInstances.map(\.name)).isDisjoint(with: arrangementInstances.map(\.name)) else {
+            fatalError("Duplicate instance names found between machines and arrangements")
+        }
+        return (machineInstances + arrangementInstances).sorted { $0.name < $1.name }
+    }
+
+    /// Fetch the external variable definitions for an instance.
+    func externals(instance: LLFSMInstance) -> [MachineVariableName: PortSignal] {
         guard let machineMapping = self.machines[instance] else {
-            fatalError("Machine for instance \(instance.name) not found in arrangement")
+            guard let arrangementMapping = self.arrangements[instance] else {
+                fatalError("Instance \(instance.name) not found in arrangement")
+            }
+            return Dictionary(
+                uniqueKeysWithValues: arrangementMapping.arrangement.externalSignals.map { ($0.name, $0) }
+            )
         }
         return Dictionary(uniqueKeysWithValues: machineMapping.machine.externalSignals.map { ($0.name, $0) })
     }

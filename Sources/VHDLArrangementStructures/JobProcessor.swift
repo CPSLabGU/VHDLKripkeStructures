@@ -30,7 +30,7 @@ actor JobProcessor {
         init(
             job: Job,
             arrangement: Arrangement,
-            kripkeStructures: [MachineInstance: KripkeStructure]
+            kripkeStructures: [LLFSMInstance: KripkeStructure]
         ) {
             let sourceNode = Node(node: job.node, arrangement: arrangement)
             let structures = job.node.instances.compactMap { kripkeStructures[$0] }
@@ -116,7 +116,7 @@ actor JobProcessor {
     /// - Throws: An error if the kripke structure cannot be created.
     func combineKripkeStructures(
         arrangement: Arrangement,
-        kripkeStructures: [MachineInstance: KripkeStructure]
+        kripkeStructures: [LLFSMInstance: KripkeStructure]
     ) async -> KripkeStructure {
         self.isRunning = true
         defer { self.isRunning = false }
@@ -124,7 +124,7 @@ actor JobProcessor {
         let globals = arrangement.globalVariables
         print("Finding reachable initial nodes...")
         try? FileHandle.standardOutput.synchronize()
-        let scopedNodes = await arrangement.machines.keys.sorted { $0.name < $1.name }
+        let scopedNodes = await arrangement.allInstances
             .concurrentMap { instance in
                 guard let structure = kripkeStructures[instance],
                     let mapping = arrangement.reverseExternalMappings[instance.name]

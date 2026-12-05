@@ -8,8 +8,8 @@ final class CombinedNode: Hashable, Codable, Sendable, Equatable, CustomStringCo
     /// The nodes sharing the same instance of execution.
     let nodes: [Node]
 
-    /// The machine instances associated with these nodes.
-    let instances: [MachineInstance]
+    /// The instances associated with these nodes.
+    let instances: [LLFSMInstance]
 
     /// The name of the instance associated with these nodes.
     var instanceNames: [MachineInstanceName] {
@@ -71,7 +71,7 @@ final class CombinedNode: Hashable, Codable, Sendable, Equatable, CustomStringCo
     }
 
     /// Initialise the combined node.
-    convenience init(nodes: [Node], instances: [MachineInstance]) {
+    convenience init(nodes: [Node], instances: [LLFSMInstance]) {
         guard nodes.count == instances.count else {
             fatalError("The number of nodes must match the number of instances.")
         }
@@ -86,7 +86,7 @@ final class CombinedNode: Hashable, Codable, Sendable, Equatable, CustomStringCo
     }
 
     /// Initialise the stored properties.
-    private init(nodesSorted: [Node], instancesSorted: [MachineInstance]) {
+    private init(nodesSorted: [Node], instancesSorted: [LLFSMInstance]) {
         guard !nodesSorted.isEmpty, nodesSorted.count == instancesSorted.count,
             nodesSorted.allSatisfy({ $0.type == nodesSorted[0].type }),
             Set(instancesSorted.map(\.name)).count == instancesSorted.count

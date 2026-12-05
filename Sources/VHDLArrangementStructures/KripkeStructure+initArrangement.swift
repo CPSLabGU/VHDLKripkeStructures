@@ -11,7 +11,7 @@ extension KripkeStructure {
     ///   - arrangement: The arrangement containing the machines.
     ///   - kripkeStructures: A dictionary mapping machine instances to their kripke structures.
     /// - Throws: An error if the kripke structure cannot be created.
-    public convenience init(arrangement: Arrangement, kripkeStructures: [MachineInstance: KripkeStructure])
+    public convenience init(arrangement: Arrangement, kripkeStructures: [LLFSMInstance: KripkeStructure])
         async
     {
         let processor = JobProcessor()
