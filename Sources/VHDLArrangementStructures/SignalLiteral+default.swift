@@ -22,7 +22,22 @@ extension SignalType {
                     // swiftlint:disable:next force_unwrapping
                     value: .bits(value: BitVector(values: [BitLiteral](repeating: .low, count: size.size!)))
                 )
-            case .integer, .signed, .unsigned:
+            case .signed, .unsigned:
+                return .integer(value: 0)
+            case .integer(let range):
+                let min = range.min
+                let max = range.max
+                guard
+                    case .literal(let minLiteral) = min,
+                    case .literal(let maxLiteral) = max,
+                    case .integer(let minValue) = minLiteral,
+                    case .integer(let maxValue) = maxLiteral
+                else {
+                    return .integer(value: 0)
+                }
+                guard minValue <= 0, maxValue >= 0 else {
+                    return .integer(value: minValue)
+                }
                 return .integer(value: 0)
             }
         }
