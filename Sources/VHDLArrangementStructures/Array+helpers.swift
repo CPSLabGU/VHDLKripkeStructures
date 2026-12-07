@@ -84,21 +84,21 @@ extension Collection where Self: Sendable, Element: Sendable, Index == Int {
     }
 }
 
-/// Add concurrent cartesian product.
-extension Array where Element: Collection & Sendable, Element.Element: Sendable {
-    /// Evaluates the concurrent cartesian product of the array of collections.
-    fileprivate var concurrentCartesianProduct: [[Element.Element]] {
-        get async {
-            var matrix: [[Element.Element]] = [[]]
-            for collection in self {
-                let rows = matrix
-                let elements = [Element.Element](collection)
-                let indices = [Int](0..<(rows.count * elements.count))
-                matrix = await indices.concurrentMap { index in
-                    rows[index / elements.count] + [elements[index % elements.count]]
-                }
-            }
-            return matrix
-        }
-    }
-}
+// /// Add concurrent cartesian product.
+// extension Array where Element: Collection & Sendable, Element.Element: Sendable {
+//     /// Evaluates the concurrent cartesian product of the array of collections.
+//     fileprivate var concurrentCartesianProduct: [[Element.Element]] {
+//         get async {
+//             var matrix: [[Element.Element]] = [[]]
+//             for collection in self {
+//                 let rows = matrix
+//                 let elements = [Element.Element](collection)
+//                 let indices = [Int](0..<(rows.count * elements.count))
+//                 matrix = await indices.concurrentMap { index in
+//                     rows[index / elements.count] + [elements[index % elements.count]]
+//                 }
+//             }
+//             return matrix
+//         }
+//     }
+// }
