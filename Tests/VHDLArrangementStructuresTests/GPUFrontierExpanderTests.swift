@@ -1,0 +1,236 @@
+#if canImport(Metal)
+import Testing
+@testable import VHDLArrangementStructures
+import VHDLKripkeStructures
+import VHDLMachines
+import VHDLParsing
+
+/// Test suite for `GPUFrontierExpander`.
+@Suite
+struct GPUFrontierExpanderTests {
+
+    /// Packed keys preserve each machine's local node id.
+    @Test("Packed keys round-trip combined machine nodes.")
+    func testPackedKeysRoundTrip() throws {
+        let arrangement = Arrangement.pingPongQuickTimerArrangement
+        let pingPong = KripkeStructure.pingPong
+        let quickTimer = KripkeStructure.quickTimer
+        let instances: [MachineInstance] = [.pingPong(), .quickTimer()]
+        let structures: [MachineInstance: KripkeStructure] = [
+            .pingPong(): pingPong,
+            .quickTimer(): quickTimer,
+        ]
+        let expander = try #require(
+            GPUFrontierExpander(arrangement: arrangement, kripkeStructures: structures)
+        )
+        let combined = CombinedNode(
+            nodes: [pingPong.nodes[0], quickTimer.nodes[0]],
+            instances: instances
+        )
+        let key = try #require(expander.key(for: combined))
+
+        for index in instances.indices {
+            let nodeID = Int((key >> UInt64(expander.shifts[index])) & expander.masks[index])
+            #expect(expander.instanceNodes[index][nodeID] == combined.nodes[index])
+        }
+
+        let otherCombined = CombinedNode(
+            nodes: [pingPong.nodes[1], quickTimer.nodes[0]],
+            instances: instances
+        )
+        #expect(try #require(expander.key(for: otherCombined)) != key)
+        let unknownNode = Node(
+            type: .read,
+            currentState: .initial,
+            executeOnEntry: true,
+            nextState: .initial,
+            properties: [:]
+        )
+        let unknownCombined = CombinedNode(
+            nodes: [unknownNode, quickTimer.nodes[0]],
+            instances: instances
+        )
+        #expect(expander.key(for: unknownCombined).map { _ in true } == nil)
+    }
+
+    /// Unsupported input structures are rejected before exploration.
+    @Test("GPU expander rejects missing and empty machine structures.")
+    func testUnsupportedStructuresReturnNil() {
+        let arrangement = Arrangement.pingPongQuickTimerArrangement
+        let missingStructure = GPUFrontierExpander(
+            arrangement: arrangement,
+            kripkeStructures: [.pingPong(): .pingPong]
+        )
+        #expect(missingStructure.map(\.instances.count) == nil)
+
+        let instance = MachineInstance.pingPong()
+        let emptyStructure = KripkeStructure(nodes: [], edges: [:], initialStates: [])
+        let emptyExpander = GPUFrontierExpander(
+            arrangement: .pingPongArrangement,
+            kripkeStructures: [instance: emptyStructure]
+        )
+        #expect(emptyExpander.map(\.instances.count) == nil)
+    }
+
+    /// An empty initial frontier yields an empty exploration.
+    @Test("GPU exploration handles an empty initial frontier.")
+    func testEmptyInitialFrontier() throws {
+        let instance = MachineInstance.pingPong()
+        let expander = try #require(
+            GPUFrontierExpander(
+                arrangement: .pingPongArrangement,
+                kripkeStructures: [instance: .pingPongSingle]
+            )
+        )
+        var progressWasReported = false
+        let exploration = expander.explore(initialKeys: []) { _, _ in
+            progressWasReported = true
+        }
+
+        #expect(exploration.keys.isEmpty)
+        #expect(exploration.edgeCounts.isEmpty)
+        #expect(exploration.edgeTargets.isEmpty)
+        #expect(!progressWasReported)
+    }
+
+    /// GPU traversal reaches a cycle once while retaining duplicate transitions.
+    @Test("GPU exploration preserves duplicate cyclic edges.")
+    func testExplorationPreservesDuplicateCyclicEdges() throws {
+        let first = KripkeStructure.pingPong.nodes[0]
+        let second = KripkeStructure.pingPong.nodes[2]
+        let structure = KripkeStructure(
+            nodes: [first, second],
+            edges: [
+                first: [
+                    Edge(target: second, cost: .read),
+                    Edge(target: second, cost: .read),
+                ],
+                second: [
+                    Edge(target: first, cost: .write),
+                    Edge(target: first, cost: .write),
+                ],
+            ],
+            initialStates: [first]
+        )
+        let instance = MachineInstance.pingPong()
+        let expander = try #require(
+            GPUFrontierExpander(
+                arrangement: .pingPongArrangement,
+                kripkeStructures: [instance: structure]
+            )
+        )
+        let firstCombined = CombinedNode(nodes: [first], instances: [instance])
+        let secondCombined = CombinedNode(nodes: [second], instances: [instance])
+        let firstKey = try #require(expander.key(for: firstCombined))
+        let secondKey = try #require(expander.key(for: secondCombined))
+        let exploration = expander.explore(initialKeys: [firstKey]) { _, _ in }
+
+        #expect(Set(exploration.keys) == Set([firstKey, secondKey]))
+        #expect(exploration.edgeCounts.count == 2)
+
+        var edgeOffset = 0
+        var edgesBySource: [UInt64: [UInt64]] = [:]
+        for (nodeID, edgeCount) in exploration.edgeCounts.enumerated() {
+            let targets = exploration.edgeTargets[edgeOffset..<(edgeOffset + Int(edgeCount))]
+                .map { exploration.keys[Int($0)] }
+            edgesBySource[exploration.keys[nodeID]] = targets
+            edgeOffset += Int(edgeCount)
+        }
+
+        #expect(edgesBySource[firstKey] == [secondKey, secondKey])
+        #expect(edgesBySource[secondKey] == [firstKey, firstKey])
+    }
+
+    /// The multi-machine GPU result matches the established combined structure.
+    @Test("GPU exploration reconstructs the PingPong and QuickTimer graph.")
+    func testMultiMachineExplorationMatchesExpectedGraph() throws {
+        let arrangement = Arrangement.pingPongQuickTimerArrangement
+        let structures: [MachineInstance: KripkeStructure] = [
+            .pingPong(): .pingPong,
+            .quickTimer(): .quickTimer,
+        ]
+        let expander = try #require(
+            GPUFrontierExpander(arrangement: arrangement, kripkeStructures: structures)
+        )
+        let initialKeys = try initialKeys(
+            expander: expander,
+            arrangement: arrangement,
+            structures: structures
+        )
+        let exploration = expander.explore(initialKeys: initialKeys) { _, _ in }
+        let actual = try materialize(
+            exploration: exploration,
+            initialKeys: initialKeys,
+            expander: expander,
+            arrangement: arrangement
+        )
+
+        #expect(actual == KripkeStructure.combinedStructure)
+    }
+
+    /// Select initial combined states using the arrangement's start values.
+    private func initialKeys(
+        expander: GPUFrontierExpander,
+        arrangement: Arrangement,
+        structures: [MachineInstance: KripkeStructure]
+    ) throws -> [UInt64] {
+        let globals = arrangement.globalVariables
+        let startState = arrangement.startState
+        let scopedInitialStates = try expander.instances.map { instance throws in
+            let structure = try #require(structures[instance])
+            let mapping = try #require(arrangement.reverseExternalMappings[instance.name])
+            return structure.initialStates
+                .filter { node in
+                    node.properties.allSatisfy { property in
+                        guard let global = mapping[property.key], globals.contains(global) else {
+                            return true
+                        }
+                        return startState[global] == property.value
+                    }
+                }
+                .map { ScopedNode(instance: instance, node: $0) }
+        }
+        let combinedNodes = scopedInitialStates.cartesianProduct.map { CombinedNode(scopedNodes: $0) }
+        return try combinedNodes.map { try #require(expander.key(for: $0)) }
+    }
+
+    /// Convert compact GPU node and edge ids to the public graph representation.
+    private func materialize(
+        exploration: GPUFrontierExpander.Exploration,
+        initialKeys: [UInt64],
+        expander: GPUFrontierExpander,
+        arrangement: Arrangement
+    ) throws -> KripkeStructure {
+        let nodes = exploration.keys.map { key in
+            let scopedNodes = expander.instances.indices.map { index in
+                let nodeID = Int((key >> UInt64(expander.shifts[index])) & expander.masks[index])
+                let node = expander.instanceNodes[index][nodeID]
+                return ScopedNode(instance: expander.instances[index], node: node)
+            }
+            return Node(node: CombinedNode(scopedNodes: scopedNodes), arrangement: arrangement)
+        }
+        let nodesByID = Dictionary(
+            uniqueKeysWithValues: nodes.enumerated().map { (UInt32($0.offset), $0.element) }
+        )
+        var edges: [Node: [Edge]] = [:]
+        var edgeOffset = 0
+        for nodeID in nodes.indices {
+            let leadNodeID = Int(exploration.keys[nodeID] & expander.masks[0])
+            let cost = try #require(expander.leadCosts[leadNodeID])
+            let edgeCount = Int(exploration.edgeCounts[nodeID])
+            let targetIDs = exploration.edgeTargets[edgeOffset..<(edgeOffset + edgeCount)]
+            edges[nodes[nodeID]] = try targetIDs.map {
+                Edge(target: try #require(nodesByID[$0]), cost: cost)
+            }
+            edgeOffset += edgeCount
+        }
+        let initialStates = Set(
+            initialKeys.compactMap { key in
+                exploration.keys.firstIndex(of: key).map { nodes[$0] }
+            }
+        )
+        return KripkeStructure(nodes: nodes, edges: edges, initialStates: initialStates)
+    }
+
+}
+#endif

@@ -6,12 +6,15 @@ import PackageDescription
 /// The package definition.
 let package = Package(
     name: "VHDLKripkeStructures",
+    platforms: [
+        .macOS(.v12)
+    ],
     products: [
         // Products define the executables and libraries a package produces, and make them visible to other
         // packages.
         .library(
             name: "VHDLKripkeStructures",
-            targets: ["VHDLKripkeStructures"]
+            targets: ["VHDLKripkeStructures", "VHDLArrangementStructures"]
         )
     ],
     dependencies: [
@@ -19,6 +22,7 @@ let package = Package(
         // .package(url: /* package url */, from: "1.0.0"),
         .package(url: "https://github.com/apple/swift-docc-plugin", from: "1.3.0"),
         .package(url: "https://github.com/mipalgu/VHDLParsing", from: "2.4.1"),
+        .package(url: "https://github.com/mipalgu/VHDLMachines.git", from: "5.0.0"),
     ],
     targets: [
         // Targets are the basic building blocks of a package. A target can define a module or a test suite.
@@ -31,10 +35,28 @@ let package = Package(
                 .product(name: "StringHelpers", package: "VHDLParsing"),
             ]
         ),
+        .target(
+            name: "VHDLArrangementStructures",
+            dependencies: [
+                .product(name: "VHDLParsing", package: "VHDLParsing"),
+                .product(name: "VHDLMachines", package: "VHDLMachines"),
+                .target(name: "VHDLKripkeStructures"),
+            ]
+        ),
         .testTarget(
             name: "VHDLKripkeStructuresTests",
             dependencies: [
-                .target(name: "VHDLKripkeStructures"), .product(name: "VHDLParsing", package: "VHDLParsing"),
+                .target(name: "VHDLKripkeStructures"),
+                .product(name: "VHDLParsing", package: "VHDLParsing"),
+            ]
+        ),
+        .testTarget(
+            name: "VHDLArrangementStructuresTests",
+            dependencies: [
+                .target(name: "VHDLKripkeStructures"),
+                .target(name: "VHDLArrangementStructures"),
+                .product(name: "VHDLParsing", package: "VHDLParsing"),
+                .product(name: "VHDLMachines", package: "VHDLMachines"),
             ]
         ),
     ]

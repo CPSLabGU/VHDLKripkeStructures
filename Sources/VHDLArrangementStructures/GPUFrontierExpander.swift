@@ -1,0 +1,895 @@
+#if canImport(Metal)
+import Foundation
+import Metal
+import VHDLKripkeStructures
+import VHDLMachines
+import VHDLParsing
+
+// swiftlint:disable file_length type_body_length function_body_length
+
+/// Explores the combined state space of an arrangement entirely on the GPU.
+///
+/// A combined node is encoded as a bit-packed `UInt64` of per-instance node ids. Each exploration step runs
+/// four GPU phases: count valid successors per instance, generate the cartesian product of those successors,
+/// and deduplicate against a device-resident hash table. Only the final graph is converted to `Node` and
+/// `Edge` objects on the CPU.
+final class GPUFrontierExpander {
+
+    /// The raw graph produced by the exploration, indexed by combined node id.
+    struct Exploration: Sendable {
+
+        /// The packed key of every combined node.
+        var keys: [UInt64] = []
+
+        /// The number of outgoing edges of every combined node.
+        var edgeCounts: [UInt32] = []
+
+        /// The target ids of all edges, grouped by source node in id order.
+        var edgeTargets: [UInt32] = []
+
+    }
+
+    /// The most instances the shader supports.
+    private static let maxInstances = 64
+
+    /// The most global variables the shader supports.
+    private static let maxGlobals = 64
+
+    /// The most candidate successors processed in one dispatch.
+    private static let candidateCapacity = 1 << 22
+
+    /// The most `UInt32` elements of valid-edge scratch space used per chunk.
+    private static let scratchElements = 1 << 26
+
+    /// The Metal source for all kernels.
+    private static let source = """
+        #include <metal_stdlib>
+        using namespace metal;
+
+        constant uint EMPTY = 0xFFFFFFFFu;
+        #define MAX_K \(maxInstances)
+        #define MAX_G \(maxGlobals)
+
+        inline uint hashKey(ulong k) {
+            k ^= k >> 33;
+            k *= 0xff51afd7ed558ccdUL;
+            k ^= k >> 33;
+            k *= 0xc4ceb9fe1a85ec53UL;
+            k ^= k >> 33;
+            return uint(k);
+        }
+
+        kernel void countSuccessors(
+            constant uint4 &cfg [[buffer(0)]],
+            constant uint2 &chunk [[buffer(1)]],
+            device const uint *shifts [[buffer(2)]],
+            device const ulong *masks [[buffer(3)]],
+            device const uint *nodeBase [[buffer(4)]],
+            device const uint *nodeEdgeStart [[buffer(5)]],
+            device const uint *nodeEdgeCount [[buffer(6)]],
+            device const uint *edgeTarget [[buffer(7)]],
+            device const uchar *edgeStatic [[buffer(8)]],
+            device const uint *edgeConStart [[buffer(9)]],
+            device const uint *edgeConCount [[buffer(10)]],
+            device const int *conGlobal [[buffer(11)]],
+            device const int *conValue [[buffer(12)]],
+            device const uchar *contribKind [[buffer(13)]],
+            device const int *contribValue [[buffer(14)]],
+            device const ulong *nodeKeys [[buffer(15)]],
+            device uint *scratch [[buffer(16)]],
+            device uint *counts [[buffer(17)]],
+            device uint *totals [[buffer(18)]],
+            device atomic_uint *errors [[buffer(19)]],
+            uint s [[thread_position_in_grid]]
+        ) {
+            if (s >= chunk.y) {
+                return;
+            }
+            uint K = cfg.x;
+            uint G = cfg.y;
+            uint maxEdges = cfg.z;
+            ulong key = nodeKeys[chunk.x + s];
+            uint nodeIds[MAX_K];
+            for (uint i = 0; i < K; i++) {
+                nodeIds[i] = uint((key >> shifts[i]) & masks[i]);
+            }
+            int gval[MAX_G];
+            for (uint g = 0; g < G; g++) {
+                int dominant = -1;
+                int special = -1;
+                bool conflict = false;
+                for (uint i = 0; i < K; i++) {
+                    uint idx = (nodeBase[i] + nodeIds[i]) * G + g;
+                    uchar kind = contribKind[idx];
+                    if (kind == 1) {
+                        dominant = contribValue[idx];
+                        break;
+                    }
+                    if (kind == 2) {
+                        int v = contribValue[idx];
+                        if (special < 0) {
+                            special = v;
+                        } else if (special != v) {
+                            conflict = true;
+                        }
+                    }
+                }
+                if (dominant < 0 && conflict) {
+                    atomic_fetch_or_explicit(errors, 4u, memory_order_relaxed);
+                }
+                gval[g] = dominant >= 0 ? dominant : special;
+            }
+            ulong total = 1;
+            for (uint i = 0; i < K; i++) {
+                uint gn = nodeBase[i] + nodeIds[i];
+                uint start = nodeEdgeStart[gn];
+                uint n = nodeEdgeCount[gn];
+                if (n == 0) {
+                    atomic_fetch_or_explicit(errors, 1u, memory_order_relaxed);
+                }
+                uint base = (s * K + i) * maxEdges;
+                uint c = 0;
+                for (uint k = 0; k < n; k++) {
+                    uint e = start + k;
+                    bool valid = edgeStatic[e] != 0;
+                    uint cs = edgeConStart[e];
+                    uint cc = edgeConCount[e];
+                    for (uint j = 0; valid && j < cc; j++) {
+                        int current = gval[conGlobal[cs + j]];
+                        if (current >= 0 && current != conValue[cs + j]) {
+                            valid = false;
+                        }
+                    }
+                    if (valid) {
+                        scratch[base + c] = edgeTarget[e];
+                        c++;
+                    }
+                }
+                counts[s * K + i] = c;
+                total *= ulong(c);
+                if (total > 0xFFFFFFFFUL) {
+                    total = 0xFFFFFFFFUL;
+                }
+            }
+            totals[s] = uint(total);
+            if (total == 0) {
+                atomic_fetch_or_explicit(errors, 2u, memory_order_relaxed);
+            }
+        }
+
+        kernel void generateCandidates(
+            constant uint4 &cfg [[buffer(0)]],
+            constant uint4 &p [[buffer(1)]],
+            device const uint *shifts [[buffer(2)]],
+            device const uint *counts [[buffer(3)]],
+            device const uint *scratch [[buffer(4)]],
+            device const uint *offsets [[buffer(5)]],
+            device ulong *candKey [[buffer(6)]],
+            device uint *candDst [[buffer(7)]],
+            device uint *candProbe [[buffer(8)]],
+            uint c [[thread_position_in_grid]]
+        ) {
+            if (c >= p.z) {
+                return;
+            }
+            uint K = cfg.x;
+            uint maxEdges = cfg.z;
+            uint lo = 0;
+            uint hi = p.y;
+            while (hi - lo > 1) {
+                uint mid = (lo + hi) / 2;
+                if (offsets[mid] <= c) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            uint s = p.x + lo;
+            uint j = c - offsets[lo];
+            ulong key = 0;
+            for (uint i = 0; i < K; i++) {
+                uint ci = counts[s * K + i];
+                uint idx = j % ci;
+                j /= ci;
+                key |= ulong(scratch[(s * K + i) * maxEdges + idx]) << shifts[i];
+            }
+            candKey[c] = key;
+            candDst[c] = EMPTY;
+            candProbe[c] = 0;
+        }
+
+        kernel void dedupClaim(
+            constant uint2 &p [[buffer(0)]],
+            device const ulong *candKey [[buffer(1)]],
+            device uint *candDst [[buffer(2)]],
+            device uint *candProbe [[buffer(3)]],
+            device const uint *tableId [[buffer(4)]],
+            device const ulong *tableKey [[buffer(5)]],
+            device atomic_uint *claim [[buffer(6)]],
+            uint c [[thread_position_in_grid]]
+        ) {
+            if (c >= p.x || candDst[c] != EMPTY) {
+                return;
+            }
+            ulong key = candKey[c];
+            uint h = hashKey(key);
+            uint probe = candProbe[c];
+            while (true) {
+                uint slot = (h + probe) & p.y;
+                uint id = tableId[slot];
+                if (id == EMPTY) {
+                    atomic_fetch_min_explicit(&claim[slot], c, memory_order_relaxed);
+                    candProbe[c] = probe;
+                    return;
+                }
+                if (tableKey[slot] == key) {
+                    candDst[c] = id;
+                    return;
+                }
+                probe++;
+            }
+        }
+
+        kernel void dedupCommit(
+            constant uint2 &p [[buffer(0)]],
+            device const ulong *candKey [[buffer(1)]],
+            device uint *candDst [[buffer(2)]],
+            device const uint *candProbe [[buffer(3)]],
+            device uint *tableId [[buffer(4)]],
+            device ulong *tableKey [[buffer(5)]],
+            device atomic_uint *claim [[buffer(6)]],
+            device ulong *nodeKeys [[buffer(7)]],
+            device atomic_uint *counter [[buffer(8)]],
+            device atomic_uint *pending [[buffer(9)]],
+            uint c [[thread_position_in_grid]]
+        ) {
+            if (c >= p.x || candDst[c] != EMPTY) {
+                return;
+            }
+            ulong key = candKey[c];
+            uint slot = (hashKey(key) + candProbe[c]) & p.y;
+            if (atomic_load_explicit(&claim[slot], memory_order_relaxed) == c) {
+                uint id = atomic_fetch_add_explicit(counter, 1u, memory_order_relaxed);
+                tableKey[slot] = key;
+                tableId[slot] = id;
+                nodeKeys[id] = key;
+                candDst[c] = id;
+            } else {
+                atomic_fetch_add_explicit(pending, 1u, memory_order_relaxed);
+            }
+        }
+
+        kernel void rehashClaim(
+            constant uint2 &p [[buffer(0)]],
+            device const ulong *nodeKeys [[buffer(1)]],
+            device uint *probes [[buffer(2)]],
+            device const uint *done [[buffer(3)]],
+            device const uint *tableId [[buffer(4)]],
+            device atomic_uint *claim [[buffer(5)]],
+            uint i [[thread_position_in_grid]]
+        ) {
+            if (i >= p.x || done[i] != EMPTY) {
+                return;
+            }
+            uint h = hashKey(nodeKeys[i]);
+            uint probe = probes[i];
+            while (tableId[(h + probe) & p.y] != EMPTY) {
+                probe++;
+            }
+            probes[i] = probe;
+            atomic_fetch_min_explicit(&claim[(h + probe) & p.y], i, memory_order_relaxed);
+        }
+
+        kernel void rehashCommit(
+            constant uint2 &p [[buffer(0)]],
+            device const ulong *nodeKeys [[buffer(1)]],
+            device const uint *probes [[buffer(2)]],
+            device uint *done [[buffer(3)]],
+            device uint *tableId [[buffer(4)]],
+            device ulong *tableKey [[buffer(5)]],
+            device atomic_uint *claim [[buffer(6)]],
+            device atomic_uint *pending [[buffer(7)]],
+            uint i [[thread_position_in_grid]]
+        ) {
+            if (i >= p.x || done[i] != EMPTY) {
+                return;
+            }
+            ulong key = nodeKeys[i];
+            uint slot = (hashKey(key) + probes[i]) & p.y;
+            if (atomic_load_explicit(&claim[slot], memory_order_relaxed) == i) {
+                tableKey[slot] = key;
+                tableId[slot] = i;
+                done[i] = 0;
+            } else {
+                atomic_fetch_add_explicit(pending, 1u, memory_order_relaxed);
+            }
+        }
+        """
+
+    /// The instances in combined-node order.
+    let instances: [MachineInstance]
+
+    /// The nodes of each instance, indexed by the instance-local node id.
+    let instanceNodes: [[Node]]
+
+    /// The bit position of each instance's node id within a packed key.
+    let shifts: [UInt32]
+
+    /// The bit mask of each instance's node id.
+    let masks: [UInt64]
+
+    /// The cost of the first edge leaving each node of the first instance.
+    let leadCosts: [Cost?]
+
+    // swiftlint:disable missing_docs
+
+    private let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let countPipeline: MTLComputePipelineState
+    private let generatePipeline: MTLComputePipelineState
+    private let claimPipeline: MTLComputePipelineState
+    private let commitPipeline: MTLComputePipelineState
+    private let rehashClaimPipeline: MTLComputePipelineState
+    private let rehashCommitPipeline: MTLComputePipelineState
+
+    private let config: SIMD4<UInt32>
+    private let maxEdges: Int
+    private let shiftsBuffer: MTLBuffer
+    private let masksBuffer: MTLBuffer
+    private let nodeBaseBuffer: MTLBuffer
+    private let nodeEdgeStart: MTLBuffer
+    private let nodeEdgeCount: MTLBuffer
+    private let edgeTarget: MTLBuffer
+    private let edgeStatic: MTLBuffer
+    private let edgeConStart: MTLBuffer
+    private let edgeConCount: MTLBuffer
+    private let conGlobal: MTLBuffer
+    private let conValue: MTLBuffer
+    private let contribKind: MTLBuffer
+    private let contribValue: MTLBuffer
+
+    private var nodeKeys: MTLBuffer
+    private var nodeCapacity: Int
+    private var tableId: MTLBuffer
+    private var tableKey: MTLBuffer
+    private var claim: MTLBuffer
+    private var tableCapacity: Int
+    private let counter: MTLBuffer
+    private let pending: MTLBuffer
+    private let errors: MTLBuffer
+    private let candKey: MTLBuffer
+    private let candDst: MTLBuffer
+    private let candProbe: MTLBuffer
+
+    // swiftlint:enable missing_docs
+
+    /// The number of combined nodes discovered so far.
+    private var nodeCount: Int {
+        Int(self.counter.contents().load(as: UInt32.self))
+    }
+
+    // swiftlint:disable cyclomatic_complexity
+
+    /// Create the expander, returning `nil` when the arrangement or hardware is unsupported.
+    init?(arrangement: Arrangement, kripkeStructures: [MachineInstance: KripkeStructure]) {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+            let library = try? device.makeLibrary(source: Self.source, options: nil)
+        else {
+            return nil
+        }
+        func pipeline(_ name: String) -> MTLComputePipelineState? {
+            guard let function = library.makeFunction(name: name) else {
+                return nil
+            }
+            return try? device.makeComputePipelineState(function: function)
+        }
+        guard let countPipeline = pipeline("countSuccessors"),
+            let generatePipeline = pipeline("generateCandidates"),
+            let claimPipeline = pipeline("dedupClaim"), let commitPipeline = pipeline("dedupCommit"),
+            let rehashClaimPipeline = pipeline("rehashClaim"),
+            let rehashCommitPipeline = pipeline("rehashCommit")
+        else {
+            return nil
+        }
+        let instances = arrangement.machines.keys.sorted { $0.name < $1.name }
+        let globals = arrangement.globalVariables.sorted()
+        guard !instances.isEmpty, instances.count <= Self.maxInstances, globals.count <= Self.maxGlobals
+        else {
+            return nil
+        }
+        let globalSet = arrangement.globalVariables
+        let externalMappings = arrangement.externalMappings
+        let reverseMappings = arrangement.reverseExternalMappings
+        var valueIds: [SignalLiteral: Int32] = [:]
+        func valueId(_ value: SignalLiteral) -> Int32 {
+            if let id = valueIds[value] {
+                return id
+            }
+            let id = Int32(valueIds.count)
+            valueIds[value] = id
+            return id
+        }
+        var instanceNodes: [[Node]] = []
+        var shifts: [UInt32] = []
+        var masks: [UInt64] = []
+        var nodeBase: [UInt32] = []
+        var nodeEdgeStart: [UInt32] = []
+        var nodeEdgeCount: [UInt32] = []
+        var edgeTarget: [UInt32] = []
+        var edgeStatic: [UInt8] = []
+        var edgeConStart: [UInt32] = []
+        var edgeConCount: [UInt32] = []
+        var conGlobal: [Int32] = []
+        var conValue: [Int32] = []
+        var contribKind: [UInt8] = []
+        var contribValue: [Int32] = []
+        var leadCosts: [Cost?] = []
+        var maxEdges = 0
+        var totalBits = 0
+        for (instanceIndex, instance) in instances.enumerated() {
+            guard let structure = kripkeStructures[instance] else {
+                return nil
+            }
+            var nodes: [Node] = []
+            var ids: [Node: UInt32] = [:]
+            func intern(_ node: Node) {
+                if ids[node] == nil {
+                    ids[node] = UInt32(nodes.count)
+                    nodes.append(node)
+                }
+            }
+            structure.nodes.forEach(intern)
+            structure.initialStates.forEach(intern)
+            for (node, edges) in structure.edges {
+                intern(node)
+                edges.forEach { intern($0.target) }
+            }
+            guard !nodes.isEmpty else {
+                return nil
+            }
+            let bits = max(1, UInt64.bitWidth - UInt64(nodes.count - 1).leadingZeroBitCount)
+            guard totalBits + bits <= UInt64.bitWidth else {
+                return nil
+            }
+            shifts.append(UInt32(totalBits))
+            masks.append(bits == UInt64.bitWidth ? UInt64.max : (UInt64(1) << UInt64(bits)) - 1)
+            totalBits += bits
+            nodeBase.append(UInt32(nodeEdgeStart.count))
+            let externals = arrangement.externals(instance: instance)
+            let mapping = externalMappings[instance.name] ?? [:]
+            let reverseMapping = reverseMappings[instance.name]
+            for node in nodes {
+                let edges = structure.edges[node] ?? []
+                if instanceIndex == 0 {
+                    leadCosts.append(edges.first?.cost)
+                }
+                nodeEdgeStart.append(UInt32(edgeTarget.count))
+                nodeEdgeCount.append(UInt32(edges.count))
+                maxEdges = max(maxEdges, edges.count)
+                for edge in edges {
+                    guard let target = ids[edge.target] else {
+                        return nil
+                    }
+                    var isValid = true
+                    let constraintStart = conGlobal.count
+                    let targetNode = edge.target
+                    for (key, value) in targetNode.properties {
+                        guard let external = externals[key] else {
+                            continue
+                        }
+                        switch targetNode.type {
+                        case .read:
+                            switch external.mode {
+                            case .output:
+                                guard let previous = node.properties[key] else {
+                                    fatalError(
+                                        "Failed to find previous value for key \(key) in previous state."
+                                    )
+                                }
+                                isValid = isValid && value == previous
+                            default:
+                                guard let name = reverseMapping?[key] else {
+                                    fatalError("Failed to find external value for key \(key).")
+                                }
+                                if globalSet.contains(name), let index = globals.firstIndex(of: name) {
+                                    conGlobal.append(Int32(index))
+                                    conValue.append(valueId(value))
+                                }
+                            }
+                        case .write:
+                            switch external.mode {
+                            case .input:
+                                guard let previous = node.properties[key] else {
+                                    fatalError(
+                                        "Failed to find previous value for key \(key) in previous state."
+                                    )
+                                }
+                                isValid = isValid && value == previous
+                            default:
+                                break
+                            }
+                        }
+                    }
+                    edgeTarget.append(target)
+                    edgeStatic.append(isValid ? 1 : 0)
+                    edgeConStart.append(UInt32(constraintStart))
+                    edgeConCount.append(UInt32(conGlobal.count - constraintStart))
+                }
+                for name in globals {
+                    guard let localName = mapping[name], let property = node.properties[localName],
+                        let signal = externals[localName]
+                    else {
+                        contribKind.append(0)
+                        contribValue.append(-1)
+                        continue
+                    }
+                    var kind: UInt8 = 1
+                    switch node.type {
+                    case .read:
+                        if signal.mode == .output {
+                            kind = 2
+                        }
+                    case .write:
+                        if signal.mode == .input {
+                            kind = 2
+                        }
+                    }
+                    contribKind.append(kind)
+                    contribValue.append(valueId(property))
+                }
+            }
+            instanceNodes.append(nodes)
+        }
+        let device2 = device
+        func buffer<T>(_ array: [T]) -> MTLBuffer? {
+            guard !array.isEmpty else {
+                return device2.makeBuffer(length: MemoryLayout<T>.stride, options: .storageModeShared)
+            }
+            return array.withUnsafeBytes {
+                // swiftlint:disable:next force_unwrapping
+                device2.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }
+        }
+        func empty(_ length: Int) -> MTLBuffer? {
+            device2.makeBuffer(length: max(length, 4), options: .storageModeShared)
+        }
+        let initialNodeCapacity = 1 << 16
+        let initialTableCapacity = 1 << 18
+        guard let shiftsBuffer = buffer(shifts), let masksBuffer = buffer(masks),
+            let nodeBaseBuffer = buffer(nodeBase), let nodeEdgeStartBuffer = buffer(nodeEdgeStart),
+            let nodeEdgeCountBuffer = buffer(nodeEdgeCount), let edgeTargetBuffer = buffer(edgeTarget),
+            let edgeStaticBuffer = buffer(edgeStatic), let edgeConStartBuffer = buffer(edgeConStart),
+            let edgeConCountBuffer = buffer(edgeConCount), let conGlobalBuffer = buffer(conGlobal),
+            let conValueBuffer = buffer(conValue), let contribKindBuffer = buffer(contribKind),
+            let contribValueBuffer = buffer(contribValue),
+            let nodeKeys = empty(initialNodeCapacity * 8), let tableId = empty(initialTableCapacity * 4),
+            let tableKey = empty(initialTableCapacity * 8), let claim = empty(initialTableCapacity * 4),
+            let counter = empty(4), let pending = empty(4), let errors = empty(4),
+            let candKey = empty(Self.candidateCapacity * 8), let candDst = empty(Self.candidateCapacity * 4),
+            let candProbe = empty(Self.candidateCapacity * 4)
+        else {
+            return nil
+        }
+        self.device = device
+        self.queue = queue
+        self.countPipeline = countPipeline
+        self.generatePipeline = generatePipeline
+        self.claimPipeline = claimPipeline
+        self.commitPipeline = commitPipeline
+        self.rehashClaimPipeline = rehashClaimPipeline
+        self.rehashCommitPipeline = rehashCommitPipeline
+        self.instances = instances
+        self.instanceNodes = instanceNodes
+        self.shifts = shifts
+        self.masks = masks
+        self.leadCosts = leadCosts
+        self.maxEdges = max(1, maxEdges)
+        self.config = SIMD4<UInt32>(
+            UInt32(instances.count),
+            UInt32(globals.count),
+            UInt32(max(1, maxEdges)),
+            0
+        )
+        self.shiftsBuffer = shiftsBuffer
+        self.masksBuffer = masksBuffer
+        self.nodeBaseBuffer = nodeBaseBuffer
+        self.nodeEdgeStart = nodeEdgeStartBuffer
+        self.nodeEdgeCount = nodeEdgeCountBuffer
+        self.edgeTarget = edgeTargetBuffer
+        self.edgeStatic = edgeStaticBuffer
+        self.edgeConStart = edgeConStartBuffer
+        self.edgeConCount = edgeConCountBuffer
+        self.conGlobal = conGlobalBuffer
+        self.conValue = conValueBuffer
+        self.contribKind = contribKindBuffer
+        self.contribValue = contribValueBuffer
+        self.nodeKeys = nodeKeys
+        self.nodeCapacity = initialNodeCapacity
+        self.tableId = tableId
+        self.tableKey = tableKey
+        self.claim = claim
+        self.tableCapacity = initialTableCapacity
+        self.counter = counter
+        self.pending = pending
+        self.errors = errors
+        self.candKey = candKey
+        self.candDst = candDst
+        self.candProbe = candProbe
+    }
+
+    // swiftlint:enable cyclomatic_complexity
+
+    /// The packed key of a combined node, or `nil` if it contains nodes unknown to the expander.
+    func key(for node: CombinedNode) -> UInt64? {
+        guard node.instances == self.instances else {
+            return nil
+        }
+        var key: UInt64 = 0
+        for index in self.instances.indices {
+            guard let id = self.instanceNodes[index].firstIndex(of: node.nodes[index]) else {
+                return nil
+            }
+            key |= UInt64(id) << UInt64(self.shifts[index])
+        }
+        return key
+    }
+
+    /// Explore every combined node reachable from the initial keys.
+    ///
+    /// - Parameters:
+    ///   - initialKeys: The packed keys of the initial nodes.
+    ///   - progress: Called with the number of discovered-but-unexpanded nodes and the number expanded.
+    func explore(initialKeys: [UInt64], progress: (Int, Int) -> Void) -> Exploration {
+        self.counter.contents().storeBytes(of: 0, as: UInt32.self)
+        memset(self.tableId.contents(), 0xFF, self.tableCapacity * 4)
+        memset(self.claim.contents(), 0xFF, self.tableCapacity * 4)
+        var offset = 0
+        while offset < initialKeys.count {
+            let count = min(Self.candidateCapacity, initialKeys.count - offset)
+            self.ensureCapacity(additional: count)
+            let keys = self.candKey.contents().bindMemory(to: UInt64.self, capacity: count)
+            for index in 0..<count {
+                keys[index] = initialKeys[offset + index]
+            }
+            let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: count)
+            let probe = self.candProbe.contents().bindMemory(to: UInt32.self, capacity: count)
+            for index in 0..<count {
+                dst[index] = UInt32.max
+                probe[index] = 0
+            }
+            self.deduplicate(count: count)
+            offset += count
+        }
+        let instanceCount = self.instances.count
+        let chunkLimit = max(1, min(1 << 20, Self.scratchElements / (instanceCount * self.maxEdges)))
+        let scratch = self.makeBuffer(length: chunkLimit * instanceCount * self.maxEdges * 4)
+        let counts = self.makeBuffer(length: chunkLimit * instanceCount * 4)
+        let totals = self.makeBuffer(length: chunkLimit * 4)
+        let offsets = self.makeBuffer(length: (chunkLimit + 1) * 4)
+        var config = self.config
+        var result = Exploration()
+        var processed = 0
+        while processed < self.nodeCount {
+            let chunk = min(chunkLimit, self.nodeCount - processed)
+            self.errors.contents().storeBytes(of: 0, as: UInt32.self)
+            var chunkParams = SIMD2<UInt32>(UInt32(processed), UInt32(chunk))
+            self.run { encoder in
+                encoder.setComputePipelineState(self.countPipeline)
+                encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+                encoder.setBytes(&chunkParams, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 1)
+                let buffers: [MTLBuffer] = [
+                    self.shiftsBuffer, self.masksBuffer, self.nodeBaseBuffer, self.nodeEdgeStart,
+                    self.nodeEdgeCount, self.edgeTarget, self.edgeStatic, self.edgeConStart,
+                    self.edgeConCount, self.conGlobal, self.conValue, self.contribKind, self.contribValue,
+                    self.nodeKeys, scratch, counts, totals, self.errors,
+                ]
+                for (index, buffer) in buffers.enumerated() {
+                    encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                }
+                self.dispatch(encoder, self.countPipeline, chunk)
+            }
+            self.checkErrors()
+            let totalsPointer = totals.contents().bindMemory(to: UInt32.self, capacity: chunk)
+            let offsetsPointer = offsets.contents().bindMemory(to: UInt32.self, capacity: chunk + 1)
+            var start = 0
+            while start < chunk {
+                var end = start
+                var cumulative = 0
+                offsetsPointer[0] = 0
+                while end < chunk, cumulative + Int(totalsPointer[end]) <= Self.candidateCapacity {
+                    cumulative += Int(totalsPointer[end])
+                    offsetsPointer[end - start + 1] = UInt32(cumulative)
+                    end += 1
+                }
+                guard end > start else {
+                    fatalError("A combined node has too many successors to process on the GPU.")
+                }
+                self.ensureCapacity(additional: cumulative)
+                var generateParams = SIMD4<UInt32>(
+                    UInt32(start),
+                    UInt32(end - start),
+                    UInt32(cumulative),
+                    0
+                )
+                self.run { encoder in
+                    encoder.setComputePipelineState(self.generatePipeline)
+                    encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+                    encoder.setBytes(
+                        &generateParams,
+                        length: MemoryLayout<SIMD4<UInt32>>.stride,
+                        index: 1
+                    )
+                    let buffers: [MTLBuffer] = [
+                        self.shiftsBuffer, counts, scratch, offsets, self.candKey, self.candDst,
+                        self.candProbe,
+                    ]
+                    for (index, buffer) in buffers.enumerated() {
+                        encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                    }
+                    self.dispatch(encoder, self.generatePipeline, cumulative)
+                }
+                self.deduplicate(count: cumulative)
+                result.edgeCounts.append(
+                    contentsOf: UnsafeBufferPointer(start: totalsPointer + start, count: end - start)
+                )
+                let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: cumulative)
+                result.edgeTargets.append(contentsOf: UnsafeBufferPointer(start: dst, count: cumulative))
+                start = end
+            }
+            processed += chunk
+            progress(self.nodeCount - processed, processed)
+        }
+        let keys = self.nodeKeys.contents().bindMemory(to: UInt64.self, capacity: self.nodeCount)
+        result.keys = Array(UnsafeBufferPointer(start: keys, count: self.nodeCount))
+        return result
+    }
+
+    /// Fail with the same diagnostics as the CPU implementation.
+    private func checkErrors() {
+        let flags = self.errors.contents().load(as: UInt32.self)
+        if flags & 1 != 0 {
+            fatalError("Edges are either empty or have inconsistent costs for a combined node.")
+        }
+        if flags & 2 != 0 {
+            fatalError("Result for source node contains no jobs or edges.")
+        }
+        if flags & 4 != 0 {
+            fatalError("Conflicting properties for an external variable.")
+        }
+    }
+
+    /// Insert the candidates in `candKey` into the visited table, writing each candidate's node id to
+    /// `candDst`.
+    private func deduplicate(count: Int) {
+        guard count > 0 else {
+            return
+        }
+        var params = SIMD2<UInt32>(UInt32(count), UInt32(self.tableCapacity - 1))
+        repeat {
+            self.pending.contents().storeBytes(of: 0, as: UInt32.self)
+            self.run { encoder in
+                encoder.setComputePipelineState(self.claimPipeline)
+                encoder.setBytes(&params, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 0)
+                let claimBuffers: [MTLBuffer] = [
+                    self.candKey, self.candDst, self.candProbe, self.tableId, self.tableKey, self.claim,
+                ]
+                for (index, buffer) in claimBuffers.enumerated() {
+                    encoder.setBuffer(buffer, offset: 0, index: index + 1)
+                }
+                self.dispatch(encoder, self.claimPipeline, count)
+                encoder.setComputePipelineState(self.commitPipeline)
+                encoder.setBytes(&params, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 0)
+                let commitBuffers: [MTLBuffer] = [
+                    self.candKey, self.candDst, self.candProbe, self.tableId, self.tableKey, self.claim,
+                    self.nodeKeys, self.counter, self.pending,
+                ]
+                for (index, buffer) in commitBuffers.enumerated() {
+                    encoder.setBuffer(buffer, offset: 0, index: index + 1)
+                }
+                self.dispatch(encoder, self.commitPipeline, count)
+            }
+        } while self.pending.contents().load(as: UInt32.self) > 0
+    }
+
+    /// Make room for `additional` new nodes, growing the node store and rehashing the table as needed.
+    private func ensureCapacity(additional: Int) {
+        let needed = self.nodeCount + additional
+        if self.nodeCapacity < needed {
+            let capacity = max(needed, self.nodeCapacity * 2)
+            let buffer = self.makeBuffer(length: capacity * 8)
+            memcpy(buffer.contents(), self.nodeKeys.contents(), self.nodeCount * 8)
+            self.nodeKeys = buffer
+            self.nodeCapacity = capacity
+        }
+        guard self.tableCapacity < 2 * needed else {
+            return
+        }
+        let capacity = 1 << (Int.bitWidth - (2 * needed - 1).leadingZeroBitCount)
+        self.tableId = self.makeBuffer(length: capacity * 4)
+        self.tableKey = self.makeBuffer(length: capacity * 8)
+        self.claim = self.makeBuffer(length: capacity * 4)
+        memset(self.tableId.contents(), 0xFF, capacity * 4)
+        memset(self.claim.contents(), 0xFF, capacity * 4)
+        self.tableCapacity = capacity
+        let count = self.nodeCount
+        guard count > 0 else {
+            return
+        }
+        let probes = self.makeBuffer(length: count * 4)
+        let done = self.makeBuffer(length: count * 4)
+        memset(probes.contents(), 0, count * 4)
+        memset(done.contents(), 0xFF, count * 4)
+        var params = SIMD2<UInt32>(UInt32(count), UInt32(capacity - 1))
+        repeat {
+            self.pending.contents().storeBytes(of: 0, as: UInt32.self)
+            self.run { encoder in
+                encoder.setComputePipelineState(self.rehashClaimPipeline)
+                encoder.setBytes(&params, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 0)
+                let claimBuffers: [MTLBuffer] = [self.nodeKeys, probes, done, self.tableId, self.claim]
+                for (index, buffer) in claimBuffers.enumerated() {
+                    encoder.setBuffer(buffer, offset: 0, index: index + 1)
+                }
+                self.dispatch(encoder, self.rehashClaimPipeline, count)
+                encoder.setComputePipelineState(self.rehashCommitPipeline)
+                encoder.setBytes(&params, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 0)
+                let commitBuffers: [MTLBuffer] = [
+                    self.nodeKeys, probes, done, self.tableId, self.tableKey, self.claim, self.pending,
+                ]
+                for (index, buffer) in commitBuffers.enumerated() {
+                    encoder.setBuffer(buffer, offset: 0, index: index + 1)
+                }
+                self.dispatch(encoder, self.rehashCommitPipeline, count)
+            }
+        } while self.pending.contents().load(as: UInt32.self) > 0
+    }
+
+    /// Allocate a zero-copy shared buffer.
+    private func makeBuffer(length: Int) -> MTLBuffer {
+        guard let buffer = self.device.makeBuffer(length: max(length, 4), options: .storageModeShared) else {
+            fatalError(
+                "Failed to allocate \(length) bytes on the GPU "
+                    + "(max buffer length \(self.device.maxBufferLength), "
+                    + "discovered nodes \(self.nodeCount))."
+            )
+        }
+        return buffer
+    }
+
+    /// Dispatch a one-dimensional grid.
+    private func dispatch(
+        _ encoder: MTLComputeCommandEncoder,
+        _ pipeline: MTLComputePipelineState,
+        _ count: Int
+    ) {
+        guard count > 0 else {
+            return
+        }
+        encoder.dispatchThreads(
+            MTLSize(width: count, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(
+                width: min(pipeline.maxTotalThreadsPerThreadgroup, 256),
+                height: 1,
+                depth: 1
+            )
+        )
+    }
+
+    /// Encode and execute a command buffer, waiting for it to finish.
+    private func run(_ encode: (MTLComputeCommandEncoder) -> Void) {
+        guard let commandBuffer = self.queue.makeCommandBuffer(),
+            let encoder = commandBuffer.makeComputeCommandEncoder()
+        else {
+            fatalError("Failed to create a GPU command buffer.")
+        }
+        encode(encoder)
+        encoder.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        guard commandBuffer.status == .completed else {
+            fatalError("GPU command failed: \(String(describing: commandBuffer.error))")
+        }
+    }
+
+}
+#endif
+// swiftlint:enable file_length type_body_length function_body_length
