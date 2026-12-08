@@ -188,26 +188,32 @@ actor JobProcessor {
             FileHandle.standardOutput.write(Data(line.utf8))
         }
         try? FileHandle.standardOutput.synchronize()
-        showJobsLeft()
         #if canImport(Metal)
         func reportGPUProgress(pending: Int, processed: Int) {
             inFlight = pending
             jobsProcessed = processed
             showJobsLeft()
         }
-        let runOnCPU =
-            engine == .CPU
-            || await !self.expandOnGPU(
+        let runOnCPU: Bool
+        if engine == .CPU {
+            runOnCPU = true
+        } else {
+            runOnCPU = await !self.expandOnGPU(
                 arrangement: arrangement,
                 kripkeStructures: kripkeStructures,
                 progress: reportGPUProgress
             )
+            if runOnCPU {
+                print("Falling back to CPU execution as GPU expansion failed.")
+            }
+        }
         #else
         if engine == .GPU {
             print("GPU engine not supported, defaulting to CPU!")
         }
         let runOnCPU = true
         #endif
+        showJobsLeft()
         if runOnCPU {
             let workerCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
             // swiftlint:disable:next closure_body_length
