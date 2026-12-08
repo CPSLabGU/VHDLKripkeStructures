@@ -102,12 +102,12 @@ struct GPUFrontierExpanderTests {
             nodes: [first, second],
             edges: [
                 first: [
-                    Edge(target: second, cost: .readCost),
-                    Edge(target: second, cost: .readCost),
+                    Edge(target: second, cost: .read),
+                    Edge(target: second, cost: .read),
                 ],
                 second: [
-                    Edge(target: first, cost: .writeCost),
-                    Edge(target: first, cost: .writeCost),
+                    Edge(target: first, cost: .write),
+                    Edge(target: first, cost: .write),
                 ],
             ],
             initialStates: [first]
