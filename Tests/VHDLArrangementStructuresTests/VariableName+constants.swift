@@ -4,7 +4,7 @@ import VHDLParsing
 
 /// Add helper names for testing.
 extension VariableName {
-    /// ClearPulse
+    /// ClearPulse.
     static let clearPulse = VariableName(rawValue: "ClearPulse")!
 
     /// clk.
@@ -22,7 +22,7 @@ extension VariableName {
     /// extY.
     static let extY = VariableName(rawValue: "extY")!
 
-    /// IEEE
+    /// IEEE.
     static let ieee = VariableName(rawValue: "IEEE")!
 
     /// Initial.
@@ -46,7 +46,7 @@ extension VariableName {
     /// M2.
     static let m2 = VariableName(rawValue: "M2")!
 
-    /// numberic_std.
+    /// numeric_std.
     static let numericStd = VariableName(rawValue: "numeric_std")!
 
     /// Ping.

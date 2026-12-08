@@ -74,8 +74,8 @@ struct KripkeStructureTests {
     func testDuplicateCyclicEdges() async {
         let first = KripkeStructure.pingPong.nodes[0]
         let second = KripkeStructure.pingPong.nodes[2]
-        let forward = Edge(target: second, cost: .readCost)
-        let backward = Edge(target: first, cost: .writeCost)
+        let forward = Edge(target: second, cost: .read)
+        let backward = Edge(target: first, cost: .write)
         let structure = KripkeStructure(
             nodes: [first, second],
             edges: [first: [forward, forward], second: [backward, backward]],

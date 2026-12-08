@@ -14,7 +14,7 @@ struct JobDeltaStore {
     /// Default init.
     init() {}
 
-    /// Append a new value
+    /// Append a new value.
     mutating func append(delta: Int) {
         store[nextIndex] = delta
         nextIndex = (nextIndex + 1) % store.count

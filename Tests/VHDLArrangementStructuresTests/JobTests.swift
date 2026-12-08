@@ -23,8 +23,8 @@ struct JobTests {
 
     /// Create the job under test.
     init() {
-        self.readNode = CombinedNode(nodes: [.pingReadNode, .timerReadNodePulse], instances: instances)
-        self.writeNode = CombinedNode(nodes: [.pingWriteNode, .timerWriteNodePulse], instances: instances)
+        self.readNode = CombinedNode(nodes: [.pingRead, .timerReadPulse], instances: instances)
+        self.writeNode = CombinedNode(nodes: [.pingWrite, .timerWritePulse], instances: instances)
         self.job = Job(node: readNode, arrangement: .testArrangement)
     }
 

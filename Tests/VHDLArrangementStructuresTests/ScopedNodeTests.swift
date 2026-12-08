@@ -10,10 +10,10 @@ import VHDLParsing
 struct ScopedNodeTests {
 
     /// The underlying node.
-    let readNode = Node.pingReadNode
+    let readNode = Node.pingRead
 
     /// The equivalent write node.
-    let writeNode = Node.pingWriteNode
+    let writeNode = Node.pingWrite
 
     /// The underlying instance.
     let instance = MachineInstance.pingPong(name: .m0)
@@ -23,7 +23,7 @@ struct ScopedNodeTests {
 
     /// The other node is not used by the externals check.
     private var otherNode: ScopedNode {
-        ScopedNode(instance: .timer(), node: .timerReadNodePulse)
+        ScopedNode(instance: .timer(), node: .timerReadPulse)
     }
 
     /// Set the node under test.
@@ -76,7 +76,7 @@ struct ScopedNodeTests {
         #expect(!nodeSet.contains(differentInstanceNode))
     }
 
-    /// Test hasSameExternals
+    /// Test hasSameExternals.
     @Test("hasSameExternals returns true for node without external mappings.")
     func testHasSameExternalsWithoutVars() {
         let nodeWithoutExternals = ScopedNode(
@@ -113,7 +113,7 @@ struct ScopedNodeTests {
             node.hasSameExternals(
                 as: ScopedNode(
                     instance: .timer(),
-                    node: .timerReadNodePulse
+                    node: .timerReadPulse
                 ),
                 in: .testArrangement,
                 currentState: [:]
@@ -190,8 +190,8 @@ struct ScopedNodeTests {
     /// Instances with no externally mapped variables are unaffected by the current state.
     @Test("hasSameExternals ignores properties that are not mapped to external variables.")
     func testExternalsUnmappedProperties() {
-        let timerRead = ScopedNode(instance: .timer(), node: .timerReadNodePulse)
-        let timerWrite = ScopedNode(instance: .timer(), node: .timerWriteNodePulse)
+        let timerRead = ScopedNode(instance: .timer(), node: .timerReadPulse)
+        let timerWrite = ScopedNode(instance: .timer(), node: .timerWritePulse)
         let state: [ArrangementVariableName: SignalLiteral] = [.extY: .bit(value: .low)]
         #expect(timerRead.hasSameExternals(as: node, in: .testArrangement, currentState: state))
         #expect(timerWrite.hasSameExternals(as: node, in: .testArrangement, currentState: state))

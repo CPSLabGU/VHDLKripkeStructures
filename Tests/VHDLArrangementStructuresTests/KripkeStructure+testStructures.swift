@@ -137,58 +137,58 @@ extension KripkeStructure {
         let allNodes = initialStates + initialWrites + pingReads + pingWrites + pongReads + pongWrites
         let edges: [Node: [Edge]] = [
             initialStates[0]: [
-                Edge(target: initialWrites[0], cost: .readCost)
+                Edge(target: initialWrites[0], cost: .read)
             ],
             initialStates[1]: [
-                Edge(target: initialWrites[1], cost: .readCost)
+                Edge(target: initialWrites[1], cost: .read)
             ],
             initialWrites[0]: [
-                Edge(target: pingReads[0], cost: .writeCost),
-                Edge(target: pingReads[1], cost: .writeCost),
+                Edge(target: pingReads[0], cost: .write),
+                Edge(target: pingReads[1], cost: .write),
             ],
             initialWrites[1]: [
-                Edge(target: pingReads[0], cost: .writeCost),
-                Edge(target: pingReads[1], cost: .writeCost),
+                Edge(target: pingReads[0], cost: .write),
+                Edge(target: pingReads[1], cost: .write),
             ],
             pingReads[0]: [
-                Edge(target: pingWrites[0], cost: .readCost)
+                Edge(target: pingWrites[0], cost: .read)
             ],
             pingReads[1]: [
-                Edge(target: pingWrites[1], cost: .readCost)
+                Edge(target: pingWrites[1], cost: .read)
             ],
             pingReads[2]: [
-                Edge(target: pingWrites[0], cost: .readCost)
+                Edge(target: pingWrites[0], cost: .read)
             ],
             pingReads[3]: [
-                Edge(target: pingWrites[1], cost: .readCost)
+                Edge(target: pingWrites[1], cost: .read)
             ],
             pingWrites[0]: [
-                Edge(target: pingReads[2], cost: .writeCost),
-                Edge(target: pingReads[3], cost: .writeCost),
+                Edge(target: pingReads[2], cost: .write),
+                Edge(target: pingReads[3], cost: .write),
             ],
             pingWrites[1]: [
-                Edge(target: pongReads[0], cost: .writeCost),
-                Edge(target: pongReads[1], cost: .writeCost),
+                Edge(target: pongReads[0], cost: .write),
+                Edge(target: pongReads[1], cost: .write),
             ],
             pongReads[0]: [
-                Edge(target: pongWrites[0], cost: .readCost)
+                Edge(target: pongWrites[0], cost: .read)
             ],
             pongReads[1]: [
-                Edge(target: pongWrites[1], cost: .readCost)
+                Edge(target: pongWrites[1], cost: .read)
             ],
             pongReads[2]: [
-                Edge(target: pongWrites[0], cost: .readCost)
+                Edge(target: pongWrites[0], cost: .read)
             ],
             pongReads[3]: [
-                Edge(target: pongWrites[1], cost: .readCost)
+                Edge(target: pongWrites[1], cost: .read)
             ],
             pongWrites[0]: [
-                Edge(target: pongReads[2], cost: .writeCost),
-                Edge(target: pongReads[3], cost: .writeCost),
+                Edge(target: pongReads[2], cost: .write),
+                Edge(target: pongReads[3], cost: .write),
             ],
             pongWrites[1]: [
-                Edge(target: pingReads[0], cost: .writeCost),
-                Edge(target: pingReads[1], cost: .writeCost),
+                Edge(target: pingReads[0], cost: .write),
+                Edge(target: pingReads[1], cost: .write),
             ],
         ]
         return KripkeStructure(nodes: allNodes, edges: edges, initialStates: Set(initialStates))
@@ -242,19 +242,19 @@ extension KripkeStructure {
         let allNodes = initialStates + initialWrites + pingReads + pingWrites
         let edges: [Node: [Edge]] = [
             initialStates[0]: [
-                Edge(target: initialWrites[0], cost: .readCost)
+                Edge(target: initialWrites[0], cost: .read)
             ],
             initialWrites[0]: [
-                Edge(target: pingReads[0], cost: .writeCost)
+                Edge(target: pingReads[0], cost: .write)
             ],
             pingReads[0]: [
-                Edge(target: pingWrites[0], cost: .readCost)
+                Edge(target: pingWrites[0], cost: .read)
             ],
             pingReads[1]: [
-                Edge(target: pingWrites[0], cost: .readCost)
+                Edge(target: pingWrites[0], cost: .read)
             ],
             pingWrites[0]: [
-                Edge(target: pingReads[1], cost: .writeCost)
+                Edge(target: pingReads[1], cost: .write)
             ],
         ]
         return KripkeStructure(nodes: allNodes, edges: edges, initialStates: Set(initialStates))
@@ -317,12 +317,12 @@ extension KripkeStructure {
             )
         ]
         let edges: [Node: [Edge]] = [
-            initialStates[0]: [Edge(target: initialWrites[0], cost: .readCost)],
-            initialWrites[0]: [Edge(target: sendPulseReads[0], cost: .writeCost)],
-            sendPulseReads[0]: [Edge(target: sendPulseWrites[0], cost: .readCost)],
-            sendPulseWrites[0]: [Edge(target: clearPulseReads[0], cost: .writeCost)],
-            clearPulseReads[0]: [Edge(target: clearPulseWrites[0], cost: .readCost)],
-            clearPulseWrites[0]: [Edge(target: sendPulseReads[0], cost: .writeCost)],
+            initialStates[0]: [Edge(target: initialWrites[0], cost: .read)],
+            initialWrites[0]: [Edge(target: sendPulseReads[0], cost: .write)],
+            sendPulseReads[0]: [Edge(target: sendPulseWrites[0], cost: .read)],
+            sendPulseWrites[0]: [Edge(target: clearPulseReads[0], cost: .write)],
+            clearPulseReads[0]: [Edge(target: clearPulseWrites[0], cost: .read)],
+            clearPulseWrites[0]: [Edge(target: sendPulseReads[0], cost: .write)],
         ]
         let allNodes =
             initialStates + initialWrites + sendPulseReads + sendPulseWrites + clearPulseReads
@@ -475,16 +475,16 @@ extension KripkeStructure {
             )
         ]
         let edges: [Node: [Edge]] = [
-            initialStates[0]: [Edge(target: initialWrites[0], cost: .readCost)],
-            initialWrites[0]: [Edge(target: pingSendPulseReads[0], cost: .writeCost)],
-            pingSendPulseReads[0]: [Edge(target: pingSendPulseWrites[0], cost: .readCost)],
-            pingSendPulseWrites[0]: [Edge(target: pingClearPulseReads[0], cost: .writeCost)],
-            pingClearPulseReads[0]: [Edge(target: pingClearPulseWrites[0], cost: .readCost)],
-            pingClearPulseWrites[0]: [Edge(target: pongSendPulseReads[0], cost: .writeCost)],
-            pongSendPulseReads[0]: [Edge(target: pongSendPulseWrites[0], cost: .readCost)],
-            pongSendPulseWrites[0]: [Edge(target: pongClearPulseReads[0], cost: .writeCost)],
-            pongClearPulseReads[0]: [Edge(target: pongClearPulseWrites[0], cost: .readCost)],
-            pongClearPulseWrites[0]: [Edge(target: pingSendPulseReads[0], cost: .writeCost)],
+            initialStates[0]: [Edge(target: initialWrites[0], cost: .read)],
+            initialWrites[0]: [Edge(target: pingSendPulseReads[0], cost: .write)],
+            pingSendPulseReads[0]: [Edge(target: pingSendPulseWrites[0], cost: .read)],
+            pingSendPulseWrites[0]: [Edge(target: pingClearPulseReads[0], cost: .write)],
+            pingClearPulseReads[0]: [Edge(target: pingClearPulseWrites[0], cost: .read)],
+            pingClearPulseWrites[0]: [Edge(target: pongSendPulseReads[0], cost: .write)],
+            pongSendPulseReads[0]: [Edge(target: pongSendPulseWrites[0], cost: .read)],
+            pongSendPulseWrites[0]: [Edge(target: pongClearPulseReads[0], cost: .write)],
+            pongClearPulseReads[0]: [Edge(target: pongClearPulseWrites[0], cost: .read)],
+            pongClearPulseWrites[0]: [Edge(target: pingSendPulseReads[0], cost: .write)],
         ]
         let allNodes =
             initialStates + initialWrites + pingSendPulseReads + pingSendPulseWrites + pingClearPulseReads
@@ -501,10 +501,10 @@ extension KripkeStructure {
 /// Add common costs.
 extension Cost {
     /// The cost of a read -> write edge.
-    static let readCost = Cost(time: ScientificQuantity(coefficient: 80, exponent: -9), energy: .zero)
+    static let read = Cost(time: ScientificQuantity(coefficient: 80, exponent: -9), energy: .zero)
 
     /// The cost of a write -> read edge.
-    static let writeCost = Cost(time: ScientificQuantity(coefficient: 20, exponent: -9), energy: .zero)
+    static let write = Cost(time: ScientificQuantity(coefficient: 20, exponent: -9), energy: .zero)
 }
 
 // swiftlint:enable file_length

@@ -9,7 +9,7 @@ import VHDLParsing
 @Suite
 struct CombinedNodeTests {
     /// The nodes.
-    let nodes: [Node] = [.pingReadNode, .timerReadNodePulse]
+    let nodes: [Node] = [.pingRead, .timerReadPulse]
 
     /// The names of the instances.
     let instances: [MachineInstance] = [.pingPong(), .timer()]
@@ -113,7 +113,7 @@ struct CombinedNodeTests {
     /// Write nodes.
     @Test("Write nodes have the write type and combined state names.")
     func testWriteNode() throws {
-        let write = CombinedNode(nodes: [.pingWriteNode, .timerWriteNodePulse], instances: instances)
+        let write = CombinedNode(nodes: [.pingWrite, .timerWritePulse], instances: instances)
         #expect(write.type == .write)
         #expect(!write.executeOnEntry)
         let name = try #require(VariableName(rawValue: "Ping__CountTime"))
@@ -126,7 +126,7 @@ struct CombinedNodeTests {
     @Test("executeOnEntry is only true when every node executes on entry.")
     func testExecuteOnEntry() {
         let allEntry = CombinedNode(
-            nodes: [.pingReadNode, .pingReadNode],
+            nodes: [.pingRead, .pingRead],
             instances: [.pingPong(name: .m0), .pingPong(name: .m1)]
         )
         #expect(allEntry.executeOnEntry)
@@ -136,12 +136,12 @@ struct CombinedNodeTests {
     /// Single node names do not have separators.
     @Test("A single node uses its state names directly.")
     func testSingleNode() throws {
-        let single = CombinedNode(nodes: [.pingWriteNode], instances: [.pingPong()])
+        let single = CombinedNode(nodes: [.pingWrite], instances: [.pingPong()])
         #expect(single.instanceNames == [.m0])
         #expect(single.type == .write)
         #expect(single.name == .ping)
         #expect(single.nextState == .pong)
-        #expect(single.description == "M0: \(Node.pingWriteNode.description)")
+        #expect(single.description == "M0: \(Node.pingWrite.description)")
     }
 
     /// Long names are truncated.
@@ -155,7 +155,7 @@ struct CombinedNodeTests {
             nextState: longState,
             properties: [:]
         )
-        let combined = CombinedNode(nodes: [longNode, .timerReadNode], instances: instances)
+        let combined = CombinedNode(nodes: [longNode, .timerRead], instances: instances)
         let expected = String(repeating: "a", count: 126) + "__CountTime"
         #expect(combined.name.rawValue == expected)
         #expect(combined.nextState.rawValue == expected)
@@ -166,7 +166,7 @@ struct CombinedNodeTests {
     func testEquality() {
         #expect(node == CombinedNode(nodes: nodes, instances: instances))
         let differentNodes = CombinedNode(
-            nodes: [.pingReadNodeNoPulse, .timerReadNodePulse],
+            nodes: [.pingReadNoPulse, .timerReadPulse],
             instances: instances
         )
         #expect(node != differentNodes)
@@ -182,7 +182,7 @@ struct CombinedNodeTests {
     func testHashing() {
         let same = CombinedNode(nodes: nodes, instances: instances)
         let different = CombinedNode(
-            nodes: [.pingReadNodeNoPulse, .timerReadNodePulse],
+            nodes: [.pingReadNoPulse, .timerReadPulse],
             instances: instances
         )
         #expect(node.hashValue == same.hashValue)
@@ -216,7 +216,7 @@ struct CombinedNodeTests {
     /// Write node externals.
     @Test("Write nodes take external values from the machines that drive them.")
     func testWriteExternalsInProperties() {
-        let write = CombinedNode(nodes: [.pingWriteNode, .timerWriteNodePulse], instances: instances)
+        let write = CombinedNode(nodes: [.pingWrite, .timerWritePulse], instances: instances)
         // swiftlint:disable force_unwrapping
         let expected: [VariableName: SignalLiteral] = [
             .extY: .bit(value: .high),
@@ -232,7 +232,7 @@ struct CombinedNodeTests {
     /// Externals that no machine uses are pruned.
     @Test("External variables that are not used by any instance are pruned.")
     func testUnusedExternalsPruned() {
-        let timerOnly = CombinedNode(nodes: [.timerReadNodePulse], instances: [.timer()])
+        let timerOnly = CombinedNode(nodes: [.timerReadPulse], instances: [.timer()])
         // swiftlint:disable force_unwrapping
         let expected: [VariableName: SignalLiteral] = [
             .x: .bit(value: .high),

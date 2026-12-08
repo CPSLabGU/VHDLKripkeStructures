@@ -8,13 +8,13 @@ import VHDLParsing
 @Suite
 struct NodeTests {
     /// A node for testing.
-    let node = CombinedNode(nodes: [.pingReadNode, .timerReadNodePulse], instances: [.pingPong(), .timer()])
+    let node = CombinedNode(nodes: [.pingRead, .timerReadPulse], instances: [.pingPong(), .timer()])
 
     /// Init tests without arrangement.
     @Test("Test init without arrangement.")
     func testInitWithoutArrangement() {
         let node = Node(node: self.node)
-        #expect(node.type == .read)
+        #expect(node.type == NodeType.read)
         #expect(node.currentState == VariableName(rawValue: "Ping__CountTime"))
         #expect(!node.executeOnEntry)
         #expect(node.nextState == VariableName(rawValue: "Ping__CountTime"))
@@ -35,7 +35,7 @@ struct NodeTests {
     @Test("Test init with arrangement.")
     func testInitWithArrangement() {
         let node = Node(node: self.node, arrangement: .testArrangement)
-        #expect(node.type == .read)
+        #expect(node.type == NodeType.read)
         #expect(node.currentState == VariableName(rawValue: "Ping__CountTime"))
         #expect(!node.executeOnEntry)
         #expect(node.nextState == VariableName(rawValue: "Ping__CountTime"))

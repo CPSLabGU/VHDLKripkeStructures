@@ -11,17 +11,17 @@ struct ArrayTests {
     /// The nodes in all kripke structures.
     let nodes: [[ScopedNode]] = [
         [
-            ScopedNode(instance: .pingPong(), node: .pingReadNode),
-            ScopedNode(instance: .pingPong(), node: .pingWriteNode),
-            ScopedNode(instance: .pingPong(), node: .pingReadNodeNoPulse),
-            ScopedNode(instance: .pingPong(), node: .pingWriteNodeNoPulse),
+            ScopedNode(instance: .pingPong(), node: .pingRead),
+            ScopedNode(instance: .pingPong(), node: .pingWrite),
+            ScopedNode(instance: .pingPong(), node: .pingReadNoPulse),
+            ScopedNode(instance: .pingPong(), node: .pingWriteNoPulse),
         ],
         [
-            ScopedNode(instance: .timer(), node: .timerReadNode),
-            ScopedNode(instance: .timer(), node: .timerWriteNode),
-            ScopedNode(instance: .timer(), node: .timerReadNodePulse),
-            ScopedNode(instance: .timer(), node: .timerWriteNodePulse),
-            ScopedNode(instance: .timer(), node: .timerWriteNodeSetPulse),
+            ScopedNode(instance: .timer(), node: .timerRead),
+            ScopedNode(instance: .timer(), node: .timerWrite),
+            ScopedNode(instance: .timer(), node: .timerReadPulse),
+            ScopedNode(instance: .timer(), node: .timerWritePulse),
+            ScopedNode(instance: .timer(), node: .timerWriteSetPulse),
         ],
     ]
 

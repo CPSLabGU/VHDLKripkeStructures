@@ -5,7 +5,7 @@ import VHDLParsing
 extension Node {
 
     /// The pingPong read Node with pulse.
-    static let pingReadNode = Node(
+    static let pingRead = Node(
         type: .read,
         currentState: .ping,
         executeOnEntry: true,
@@ -14,7 +14,7 @@ extension Node {
     )
 
     /// The pingPong read Node with pulse.
-    static let pingReadNodeNoPulse = Node(
+    static let pingReadNoPulse = Node(
         type: .read,
         currentState: .ping,
         executeOnEntry: true,
@@ -23,7 +23,7 @@ extension Node {
     )
 
     /// The pingPong write Node with pulse.
-    static let pingWriteNode = Node(
+    static let pingWrite = Node(
         type: .write,
         currentState: .ping,
         executeOnEntry: true,
@@ -32,7 +32,7 @@ extension Node {
     )
 
     /// The pingPong write Node with pulse.
-    static let pingWriteNodeNoPulse = Node(
+    static let pingWriteNoPulse = Node(
         type: .write,
         currentState: .ping,
         executeOnEntry: true,
@@ -41,7 +41,7 @@ extension Node {
     )
 
     /// Timer read node without pulse.
-    static let timerReadNode = Node(
+    static let timerRead = Node(
         type: .read,
         currentState: .countTime,
         executeOnEntry: false,
@@ -50,7 +50,7 @@ extension Node {
     )
 
     /// Timer write node without pulse.
-    static let timerWriteNode = Node(
+    static let timerWrite = Node(
         type: .write,
         currentState: .countTime,
         executeOnEntry: false,
@@ -59,7 +59,7 @@ extension Node {
     )
 
     /// Timer read node with pulse.
-    static let timerReadNodePulse = Node(
+    static let timerReadPulse = Node(
         type: .read,
         currentState: .countTime,
         executeOnEntry: false,
@@ -68,7 +68,7 @@ extension Node {
     )
 
     /// Timer write node with pulse.
-    static let timerWriteNodePulse = Node(
+    static let timerWritePulse = Node(
         type: .write,
         currentState: .countTime,
         executeOnEntry: false,
@@ -77,7 +77,7 @@ extension Node {
     )
 
     /// Timer write node with pulse.
-    static let timerWriteNodeSetPulse = Node(
+    static let timerWriteSetPulse = Node(
         type: .write,
         currentState: .countTime,
         executeOnEntry: false,
