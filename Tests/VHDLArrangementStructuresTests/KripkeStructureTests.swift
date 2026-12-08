@@ -14,7 +14,8 @@ struct KripkeStructureTests {
         let originalStructure = KripkeStructure.pingPongSingle
         let expected = await KripkeStructure(
             arrangement: .pingPongArrangement,
-            kripkeStructures: [.pingPong(): originalStructure]
+            kripkeStructures: [.pingPong(): originalStructure],
+            engine: .default
         )
         let nodes = originalStructure.nodes.map(\.toPingPongNode)
         let initialStates = Set(originalStructure.initialStates.map(\.toPingPongNode))
@@ -34,7 +35,8 @@ struct KripkeStructureTests {
     func testMultipleMachineArrangement() async {
         let actual = await KripkeStructure(
             arrangement: .pingPongQuickTimerArrangement,
-            kripkeStructures: [.pingPong(): .pingPong, .quickTimer(): .quickTimer]
+            kripkeStructures: [.pingPong(): .pingPong, .quickTimer(): .quickTimer],
+            engine: .default
         )
         let expected = KripkeStructure.combinedStructure
         #expect(actual == expected)
@@ -57,7 +59,8 @@ struct KripkeStructureTests {
         )
         let structure = await KripkeStructure(
             arrangement: arrangement,
-            kripkeStructures: [.pingPong(): pingPong, .quickTimer(): quickTimer]
+            kripkeStructures: [.pingPong(): pingPong, .quickTimer(): quickTimer],
+            engine: .default
         )
         let edges = try #require(structure.edges[source])
         #expect(edges.contains { $0.target == target })
@@ -81,7 +84,8 @@ struct KripkeStructureTests {
         let processor = JobProcessor()
         let result = await processor.combineKripkeStructures(
             arrangement: .pingPongArrangement,
-            kripkeStructures: [.pingPong(): structure]
+            kripkeStructures: [.pingPong(): structure],
+            engine: .default
         )
         let processedCount = await processor.allEdges.count
         #expect(processedCount == 2)

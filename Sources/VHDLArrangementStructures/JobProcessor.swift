@@ -107,7 +107,7 @@ actor JobProcessor {
     /// Initialize an empty job processor.
     init() {}
 
-    // swiftlint:disable function_body_length
+    // swiftlint:disable function_body_length cyclomatic_complexity
 
     /// Create a combined kripke structure from all machines in the arrangement.
     /// - Parameters:
@@ -116,7 +116,8 @@ actor JobProcessor {
     /// - Throws: An error if the kripke structure cannot be created.
     func combineKripkeStructures(
         arrangement: Arrangement,
-        kripkeStructures: [LLFSMInstance: KripkeStructure]
+        kripkeStructures: [LLFSMInstance: KripkeStructure],
+        engine: Engine
     ) async -> KripkeStructure {
         self.isRunning = true
         defer { self.isRunning = false }
@@ -194,12 +195,17 @@ actor JobProcessor {
             jobsProcessed = processed
             showJobsLeft()
         }
-        let runOnCPU = await !self.expandOnGPU(
-            arrangement: arrangement,
-            kripkeStructures: kripkeStructures,
-            progress: reportGPUProgress
-        )
+        let runOnCPU =
+            engine == .CPU
+            || await !self.expandOnGPU(
+                arrangement: arrangement,
+                kripkeStructures: kripkeStructures,
+                progress: reportGPUProgress
+            )
         #else
+        if engine == .GPU {
+            print("GPU engine not supported, defaulting to CPU!")
+        }
         let runOnCPU = true
         #endif
         if runOnCPU {
@@ -278,7 +284,7 @@ actor JobProcessor {
         )
     }
 
-    // swiftlint:enable function_body_length
+    // swiftlint:enable function_body_length cyclomatic_complexity
 }
 
 /// Add helpers for filtering edges.
