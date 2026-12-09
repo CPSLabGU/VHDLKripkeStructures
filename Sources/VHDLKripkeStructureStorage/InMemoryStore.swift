@@ -1,6 +1,8 @@
 import Foundation
 import VHDLKripkeStructures
 
+// swiftlint:disable type_body_length
+
 /// A ``KripkeStructureStore`` that exists in memory.
 public actor InMemoryStore: KripkeStructureStore {
     /// The edges of the kripke structure.
@@ -37,70 +39,132 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Add edges to miltiple nodes.
     @inlinable
     public func addEdges(nodes: [UUID], edges: [[Edge]]) async throws(StorageError) {
-        guard nodes.count == edges.count else {
+        let nodesSet = Set(nodes)
+        guard nodesSet.count == nodes.count, nodes.count == edges.count else {
             throw StorageError.invalidInput(
-                message: "The number of nodes must match the number of edges arrays."
+                message: "Nodes must be unique. The number of nodes must match the number of edges arrays."
             )
         }
-        for (node, edgeArray) in zip(nodes, edges) {
-            try await self.addEdges(node: node, edges: edgeArray)
+        guard !nodes.isEmpty else {
+            return
         }
+        guard nodesSet.isSubset(of: self.nodes.keys) else {
+            let invalidNodes = nodes.filter { self.nodes[$0] == nil }
+            throw StorageError.invalidInput(
+                message:
+                    "The following nodes do not exist in storage:"
+                    + "\n\(invalidNodes.map(\.uuidString).joined(separator: "\n"))"
+            )
+        }
+        let dictionary = Dictionary(uniqueKeysWithValues: zip(nodes, edges.map { Set($0) }))
+        self.edges.merge(dictionary) { $0.union($1) }
     }
 
     /// Add or get a node to the storage.
     @inlinable
     public func addNode(node: Node) async throws(StorageError) -> UUID {
-        if let id = self.ids[node] {
-            return id.current
-        }
-        let id = UUID()
-        let previousNode: UUID?
-        if self.firstNode != nil {
-            previousNode = self.lastNode
-        } else {
-            self.firstNode = id
-            previousNode = nil
-        }
-        if let lastNode = self.lastNode {
-            guard let node = self.nodes[lastNode] else {
-                throw StorageError.invalidInput(message: "Last node does not exist in storage.")
-            }
-            self.ids[node]?.next = id
-        }
-        self.lastNode = id
-        let nodeLinkedList = NodeLinkedList(current: id, previous: previousNode, next: nil)
-        self.nodes[id] = node
-        self.ids[node] = nodeLinkedList
-        return id
+        try self.performGetOrAddNode(node: node)
     }
 
     /// Add or get multiple nodes to the storage.
     @inlinable
     public func addNodes(nodes: [Node]) async throws(StorageError) -> [UUID] {
         var ids: [UUID] = []
-        for node in nodes {
-            let id = try await self.addNode(node: node)
-            ids.append(id)
+        var newIDs: [UUID] = []
+        let firstNode = self.firstNode
+        let lastNode = self.lastNode
+        do {
+            try nodes.forEach { (node: Node) throws(StorageError) in
+                if let id = self.ids[node] {
+                    ids.append(id.current)
+                    return
+                }
+                let id = try self.performAddNode(node: node)
+                ids.append(id)
+                newIDs.append(id)
+            }
+        } catch {
+            let newNodes = newIDs.compactMap { self.nodes[$0] }
+            newIDs.forEach { self.nodes[$0] = nil }
+            newNodes.forEach { self.ids[$0] = nil }
+            self.firstNode = firstNode
+            self.lastNode = lastNode
+            if let lastNode {
+                guard let lastNodeObj = self.nodes[lastNode] else {
+                    throw StorageError.corruptedStore(message: "Database is corrupted. Please reset it.")
+                }
+                self.ids[lastNodeObj]?.next = nil
+            }
+            throw error
         }
         return ids
     }
 
+    // swiftlint:disable function_body_length
+
     /// Add multiple nodes with their corresponding edges to the storage.
     @inlinable
     public func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws(StorageError) -> [UUID] {
+        let nodeSet = Set(nodes)
+        guard nodeSet.count == nodes.count else {
+            throw StorageError.invalidInput(
+                message: "Duplicate nodes are not allowed."
+            )
+        }
         guard nodes.count == edges.count else {
             throw StorageError.invalidInput(
                 message: "The number of nodes must match the number of edges arrays."
             )
         }
+        guard !nodes.isEmpty else {
+            return []
+        }
         var ids: [UUID] = []
-        for (node, edgeArray) in zip(nodes, edges) {
-            let id = try await self.addNode(node: node)
-            try await self.addEdges(node: id, edges: edgeArray)
-            ids.append(id)
+        var newIDs: [UUID] = []
+        let firstNode = self.firstNode
+        let lastNode = self.lastNode
+        var newEdges: [UUID: Set<Edge>] = [:]
+        do {
+            for (node, edgeArray) in zip(nodes, edges) {
+                let id: UUID
+                if let currentId = self.ids[node]?.current {
+                    ids.append(currentId)
+                    id = currentId
+                } else {
+                    let newID = try self.performAddNode(node: node)
+                    id = newID
+                    ids.append(newID)
+                    newIDs.append(newID)
+                }
+                let currentEdges = self.edges[id] ?? []
+                let uniqueEdges = Set(edgeArray.filter { !currentEdges.contains($0) })
+                newEdges[id] = uniqueEdges
+                self.edges[id, default: []].formUnion(uniqueEdges)
+            }
+        } catch {
+            newEdges.forEach {
+                self.edges[$0.key]?.subtract($0.value)
+            }
+            let nodes = newIDs.compactMap { self.nodes[$0] }
+            nodes.forEach { self.ids[$0] = nil }
+            newIDs.forEach {
+                self.nodes[$0] = nil
+                self.edges[$0] = nil
+            }
+            self.firstNode = firstNode
+            self.lastNode = lastNode
+            if let lastNode {
+                guard let lastNodeObj = self.nodes[lastNode] else {
+                    throw StorageError.corruptedStore(message: "Database is corrupted. Please reset it.")
+                }
+                self.ids[lastNodeObj]?.next = nil
+            }
+            throw error
         }
         return ids
     }
+
+    // swiftlint:enable function_body_length
 
     /// Get all edges for a node.
     @inlinable
@@ -111,11 +175,7 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Get all edges for multiple nodes.
     @inlinable
     public func edges(nodes: [UUID]) async throws(StorageError) -> [[Edge]] {
-        var result: [[Edge]] = []
-        for node in nodes {
-            result.append(try await self.edges(node: node))
-        }
-        return result
+        nodes.map { Array(self.edges[$0] ?? []) }
     }
 
     /// Get all edges for nodes after a given cursor with a limit.
@@ -155,7 +215,7 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Check if a node exists in the storage.
     @inlinable
     public func exists(node: Node) async throws(StorageError) -> Bool {
-        (try await self.id(node: node)) != nil
+        self.ids[node] != nil
     }
 
     /// Get the ID for a given node if it exists in the store.
@@ -167,11 +227,7 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Get the IDs for multiple nodes if they exist in the store.
     @inlinable
     public func ids(nodes: [Node]) async throws(StorageError) -> [UUID?] {
-        var results: [UUID?] = []
-        for node in nodes {
-            results.append(try await self.id(node: node))
-        }
-        return results
+        nodes.map { self.ids[$0]?.current }
     }
 
     /// Get all initial nodes.
@@ -222,7 +278,10 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Mark a node as an initial node in the store.
     @inlinable
     public func makeInitial(node: UUID) async throws(StorageError) {
-        guard !(try await self.isInitial(node: node)) else {
+        guard self.nodes[node] != nil else {
+            throw StorageError.invalidInput(message: "Node with ID \(node) does not exist.")
+        }
+        guard !self.initialNodes.contains(node) else {
             return
         }
         self.initialNodes.append(node)
@@ -298,7 +357,42 @@ public actor InMemoryStore: KripkeStructureStore {
         self.initialNodes.removeAll()
     }
 
+    /// Synchronous implementation of adding nodes.
+    @inlinable
+    func performGetOrAddNode(node: Node) throws(StorageError) -> UUID {
+        if let id = self.ids[node] {
+            return id.current
+        }
+        return try self.performAddNode(node: node)
+    }
+
+    /// Synchronous implementation of adding nodes.
+    @inlinable
+    func performAddNode(node: Node) throws(StorageError) -> UUID {
+        let id = UUID()
+        let previousNode: UUID?
+        if self.firstNode != nil {
+            previousNode = self.lastNode
+        } else {
+            self.firstNode = id
+            previousNode = nil
+        }
+        if let lastNode = self.lastNode {
+            guard let node = self.nodes[lastNode] else {
+                throw StorageError.invalidInput(message: "Last node does not exist in storage.")
+            }
+            self.ids[node]?.next = id
+        }
+        self.lastNode = id
+        let nodeLinkedList = NodeLinkedList(current: id, previous: previousNode, next: nil)
+        self.nodes[id] = node
+        self.ids[node] = nodeLinkedList
+        return id
+    }
+
 }
+
+// swiftlint:enable type_body_length
 
 /// Add integer conversion helper for cursor.
 extension StoreCursor {
