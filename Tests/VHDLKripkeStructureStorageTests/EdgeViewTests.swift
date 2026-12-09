@@ -8,6 +8,7 @@ import VHDLParsing
 @Suite
 struct EdgeViewTests {
 
+    /// Create a node with a unique integer property value.
     private func makeNode(_ value: Int) throws -> Node {
         let state = try #require(VariableName(rawValue: "State"))
         let property = try #require(VariableName(rawValue: "Value"))
@@ -20,6 +21,7 @@ struct EdgeViewTests {
         )
     }
 
+    /// Create an edge with a predictable cost.
     private func makeEdge(target: Node, cost: UInt) -> Edge {
         Edge(
             target: target,
@@ -30,6 +32,7 @@ struct EdgeViewTests {
         )
     }
 
+    /// Verify initialization preserves the source and ordered transitions.
     @Test("Edge views retain their source, identifier, and ordered edges.")
     func testEdgeViewInitialisation() throws {
         let source = try makeNode(0)
@@ -44,6 +47,7 @@ struct EdgeViewTests {
         #expect(EdgeView(node: source, nodeId: id, edges: []).edges.isEmpty)
     }
 
+    /// Verify equality and hashing account for all stored properties.
     @Test("Edge-view equality and hashing include each stored property.")
     func testEdgeViewEqualityAndHashing() throws {
         let source = try makeNode(0)
@@ -62,6 +66,7 @@ struct EdgeViewTests {
         #expect(view != EdgeView(node: source, nodeId: id, edges: [first]))
     }
 
+    /// Verify edge views encode and decode, including empty and repeated edge lists.
     @Test("Edge views survive Codable round trips.")
     func testEdgeViewCodable() throws {
         let source = try makeNode(0)

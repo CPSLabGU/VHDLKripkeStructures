@@ -6,8 +6,10 @@ import VHDLParsing
 
 /// Backends that should run the shared store contract tests.
 private enum StoreBackend: String, CaseIterable, Sendable {
+    /// The in-memory implementation of the storage contract.
     case inMemory
 
+    /// Create a fresh instance of this backend.
     func makeStore() async throws -> any KripkeStructureStore {
         switch self {
         case .inMemory:
@@ -20,6 +22,7 @@ private enum StoreBackend: String, CaseIterable, Sendable {
 @Suite
 struct KripkeStructureStoreTests {
 
+    /// Create a node with a unique integer property value.
     private func makeNode(_ value: Int) throws -> Node {
         let state = try #require(VariableName(rawValue: "State"))
         let property = try #require(VariableName(rawValue: "Value"))
@@ -32,6 +35,7 @@ struct KripkeStructureStoreTests {
         )
     }
 
+    /// Create an edge with a predictable cost.
     private func makeEdge(target: Node, cost: UInt = 1) -> Edge {
         Edge(
             target: target,
@@ -42,6 +46,7 @@ struct KripkeStructureStoreTests {
         )
     }
 
+    /// Verify node interning and lookup operations.
     @Test("Equal nodes reuse their ID and can be looked up.", arguments: StoreBackend.allCases)
     fileprivate func testNodeIdentity(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -59,6 +64,7 @@ struct KripkeStructureStoreTests {
         #expect(try await store.nodes(ids: [id]) == [first])
     }
 
+    /// Verify bulk node insertion and retrieval preserve the requested order.
     @Test("Batch node operations preserve input order.", arguments: StoreBackend.allCases)
     fileprivate func testBatchNodes(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -75,6 +81,7 @@ struct KripkeStructureStoreTests {
         #expect(try await store.nodes(ids: [ids[1], ids[0], ids[1]]) == [second, first, second])
     }
 
+    /// Verify single and bulk edge insertion and retrieval.
     @Test("Edge operations append distinct edges for each source.", arguments: StoreBackend.allCases)
     fileprivate func testEdgeOperations(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -102,6 +109,7 @@ struct KripkeStructureStoreTests {
         #expect(Set(try await store.edges(node: ids[0])) == Set(edgeLists[0]))
     }
 
+    /// Verify initial marking is idempotent and all initial nodes can be paged.
     @Test("Initial nodes are marked once and can be paged.", arguments: StoreBackend.allCases)
     fileprivate func testInitialNodes(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -132,6 +140,7 @@ struct KripkeStructureStoreTests {
         #expect(Set(result) == Set(nodes))
     }
 
+    /// Verify initial-node pagination safely handles limits larger than the remainder.
     @Test("Initial-node pagination accepts a large limit.", arguments: StoreBackend.allCases)
     fileprivate func testInitialNodesLargeLimit(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -147,6 +156,7 @@ struct KripkeStructureStoreTests {
         #expect(Set(first.items + rest.items) == Set(nodes))
     }
 
+    /// Verify node and edge pagination traverses the complete store.
     @Test("Node and edge pages visit every source once.", arguments: StoreBackend.allCases)
     fileprivate func testPagination(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -188,6 +198,7 @@ struct KripkeStructureStoreTests {
         }
     }
 
+    /// Verify malformed inputs and limits are rejected.
     @Test("Invalid inputs are rejected.", arguments: StoreBackend.allCases)
     fileprivate func testInvalidInputs(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -213,6 +224,7 @@ struct KripkeStructureStoreTests {
         }
     }
 
+    /// Verify cursors are specific to their query type.
     @Test("Cursors cannot be used with another query.", arguments: StoreBackend.allCases)
     fileprivate func testCursorQueryIsolation(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -232,6 +244,7 @@ struct KripkeStructureStoreTests {
         }
     }
 
+    /// Verify initial-node cursors are scoped to their issuing store.
     @Test("Initial-node cursors cannot be used with another store.", arguments: StoreBackend.allCases)
     fileprivate func testCursorStoreIsolation(backend: StoreBackend) async throws {
         let first = try await backend.makeStore()
@@ -256,6 +269,7 @@ struct KripkeStructureStoreTests {
         }
     }
 
+    /// Verify reset invalidates existing pagination cursors.
     @Test("Reset invalidates initial-node cursors.", arguments: StoreBackend.allCases)
     fileprivate func testResetInvalidatesCursors(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -280,6 +294,7 @@ struct KripkeStructureStoreTests {
         }
     }
 
+    /// Verify an edge page does not exceed its requested limit.
     @Test("Edge pages respect the edge limit.", arguments: StoreBackend.allCases)
     fileprivate func testEdgePageLimit(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -310,6 +325,7 @@ struct KripkeStructureStoreTests {
         #expect(Set(result) == Set(expected))
     }
 
+    /// Verify paged edge views preserve transition order.
     @Test("Edge views retain transition order.", arguments: StoreBackend.allCases)
     fileprivate func testEdgeOrder(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
@@ -329,6 +345,7 @@ struct KripkeStructureStoreTests {
         }
     }
 
+    /// Verify reset clears graph data and leaves the store reusable.
     @Test("Reset clears graph data and allows reuse.", arguments: StoreBackend.allCases)
     fileprivate func testReset(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()

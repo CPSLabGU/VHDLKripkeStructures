@@ -8,6 +8,7 @@ import VHDLParsing
 @Suite
 struct StorePageTests {
 
+    /// Verify pages preserve values and optional cursors for different item types.
     @Test("Store pages retain items and an optional continuation cursor.")
     func testStorePageInitialisation() throws {
         let cursor = StoreCursor(token: Data([1, 2, 3]))
