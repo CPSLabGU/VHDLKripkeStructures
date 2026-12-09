@@ -10,6 +10,7 @@ public struct StoreCursor: Sendable, Hashable {
     public let token: Data
 
     /// Create a cursor from its backend-owned representation.
+    @inlinable
     public init(token: Data) {
         self.token = token
     }
