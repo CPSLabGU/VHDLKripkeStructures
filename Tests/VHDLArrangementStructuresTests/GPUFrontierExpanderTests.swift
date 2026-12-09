@@ -97,15 +97,16 @@ struct GPUFrontierExpanderTests {
     @Test("GPU exploration handles a growing frontier.")
     func testGrowingFrontier() throws {
         let first = KripkeStructure.pingPong.nodes[0]
-        let successors = (0..<8).map { index in
-            Node(
-                type: .write,
-                currentState: first.currentState,
-                executeOnEntry: first.executeOnEntry,
-                nextState: .ping,
-                properties: first.properties.merging([.counter: .integer(value: index)]) { _, new in new }
-            )
-        }
+        let successors = (0..<8)
+            .map { index in
+                Node(
+                    type: .write,
+                    currentState: first.currentState,
+                    executeOnEntry: first.executeOnEntry,
+                    nextState: .ping,
+                    properties: first.properties.merging([.counter: .integer(value: index)]) { _, new in new }
+                )
+            }
         var edges = Dictionary(
             uniqueKeysWithValues: successors.map { ($0, [Edge(target: first, cost: .write)]) }
         )
