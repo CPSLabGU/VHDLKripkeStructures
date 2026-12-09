@@ -17,7 +17,10 @@ public protocol KripkeStructureStore: Sendable {
 
     func edges(nodes: [UUID]) async throws -> [[Edge]]
 
-    func edges(pageSize: Int, page: Int) async throws -> [EdgeView]
+    /// Read source edge lists in a stable order, continuing after `cursor` when provided.
+    ///
+    /// Implementations must reject non-positive limits and cursors from another store or query.
+    func edges(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<EdgeView>
 
     func exists(node: Node) async throws -> Bool
 
@@ -25,7 +28,10 @@ public protocol KripkeStructureStore: Sendable {
 
     func ids(nodes: [Node]) async throws -> [UUID?]
 
-    func initialNodes(pageSize: Int, page: Int) async throws -> [Node]
+    /// Read initial nodes in a stable order, continuing after `cursor` when provided.
+    ///
+    /// Implementations must reject non-positive limits and cursors from another store or query.
+    func initialNodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node>
 
     func makeInitial(node: UUID) async throws
 
@@ -33,18 +39,11 @@ public protocol KripkeStructureStore: Sendable {
 
     func nodes(ids: [UUID]) async throws -> [Node]
 
-    func nodes(pageSize: Int, page: Int) async throws -> [Node]
+    /// Read nodes in a stable order, continuing after `cursor` when provided.
+    ///
+    /// Implementations must reject non-positive limits and cursors from another store or query.
+    func nodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node>
 
     func reset() async throws
-
-}
-
-public struct EdgeView {
-
-    public let node: Node
-
-    public let nodeId: UUID
-
-    public let edges: [Edge]
 
 }
