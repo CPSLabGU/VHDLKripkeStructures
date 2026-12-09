@@ -6,14 +6,17 @@ public actor InMemoryStore: KripkeStructureStore {
     /// The edges of the kripke structure.
     @usableFromInline var edges: [UUID: Set<Edge>] = [:]
 
-    /// The node order.
-    @usableFromInline var nodeOrder: [UUID] = []
+    /// The first node.
+    @usableFromInline var firstNode: UUID?
+
+    /// The last node.
+    @usableFromInline var lastNode: UUID?
 
     /// The nodes of the kripke structure.
     @usableFromInline var nodes: [UUID: Node] = [:]
 
     /// The id's of each node.
-    @usableFromInline var ids: [Node: UUID] = [:]
+    @usableFromInline var ids: [Node: NodeLinkedList] = [:]
 
     /// The initial nodes.
     @usableFromInline var initialNodes: [UUID] = []
@@ -21,6 +24,9 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Add edges to a node.
     @inlinable
     public func addEdges(node: UUID, edges: [Edge]) async throws(StorageError) {
+        guard self.nodes[node] != nil else {
+            throw StorageError.invalidInput(message: "Adding edges to a node that doesn't exist.")
+        }
         self.edges[node, default: []].formUnion(edges)
     }
 
@@ -41,12 +47,26 @@ public actor InMemoryStore: KripkeStructureStore {
     @inlinable
     public func addNode(node: Node) async throws(StorageError) -> UUID {
         if let id = self.ids[node] {
-            return id
+            return id.current
         }
         let id = UUID()
+        let previousNode: UUID?
+        if self.firstNode != nil {
+            previousNode = self.lastNode
+        } else {
+            self.firstNode = id
+            previousNode = nil
+        }
+        if let lastNode = self.lastNode {
+            guard let node = self.nodes[lastNode] else {
+                throw StorageError.invalidInput(message: "Last node does not exist in storage.")
+            }
+            self.ids[node]?.next = id
+        }
+        self.lastNode = id
+        let nodeLinkedList = NodeLinkedList(current: id, previous: previousNode, next: nil)
         self.nodes[id] = node
-        self.ids[node] = id
-        self.nodeOrder.append(id)
+        self.ids[node] = nodeLinkedList
         return id
     }
 
@@ -98,29 +118,33 @@ public actor InMemoryStore: KripkeStructureStore {
     public func edges(after cursor: StoreCursor?, limit: Int) async throws(StorageError) -> StorePage<
         EdgeView
     > {
-        guard !self.nodeOrder.isEmpty else {
+        guard limit > 0 else {
+            throw StorageError.invalidInput(message: "Limit must be positive.")
+        }
+        var node: UUID?
+        if let cursor {
+            node = try cursor.asUUID
+        } else if let firstNode = self.firstNode {
+            node = firstNode
+        } else {
             return StorePage(items: [], nextCursor: nil)
         }
-        let startIndex: Int
-        if let cursor {
-            startIndex = try cursor.asInt
-            guard startIndex >= 0 else {
-                throw StorageError.invalidInput(message: "Malformed cursor provided.")
+        var processedNodes = 0
+        var views: [EdgeView] = []
+        repeat {
+            guard let unwrappedNode = node else {
+                break
             }
-        } else {
-            startIndex = 0
-        }
-        let endIndex = min(startIndex + limit, self.nodeOrder.endIndex)
-        let nodes = self.nodeOrder[startIndex..<endIndex]
-        let views = try nodes.map { id throws(StorageError) -> EdgeView in
-            guard let node = self.nodes[id] else {
-                throw StorageError.corruptedStore(message: "Missing nodes in store.")
+            guard let nodeObj = self.nodes[unwrappedNode], let linkedList = self.ids[nodeObj] else {
+                throw StorageError.corruptedStore(message: "Missing node at ID \(unwrappedNode)")
             }
-            let edges = Array(self.edges[id] ?? [])
-            return EdgeView(node: node, nodeId: id, edges: edges)
-        }
-        let cursor = endIndex != self.nodeOrder.endIndex ? StoreCursor(index: endIndex) : nil
-        return StorePage(items: views, nextCursor: cursor)
+            let edges = Array(self.edges[unwrappedNode] ?? [])
+            views.append(EdgeView(node: nodeObj, nodeId: unwrappedNode, edges: edges))
+            processedNodes += 1
+            node = linkedList.next
+        } while processedNodes < limit
+        let nextCursor = node.map { StoreCursor(id: $0) }
+        return StorePage(items: views, nextCursor: nextCursor)
     }
 
     /// Check if a node exists in the storage.
@@ -130,7 +154,7 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Get the ID for a given node if it exists in the store.
     public func id(node: Node) async throws(StorageError) -> UUID? {
-        self.ids[node]
+        self.ids[node]?.current
     }
 
     /// Get the IDs for multiple nodes if they exist in the store.
@@ -200,32 +224,40 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Fetch all nodes after the given cursor, up to the specified limit.
     public func nodes(after cursor: StoreCursor?, limit: Int) async throws(StorageError) -> StorePage<Node> {
-        let startIndex: Int
-        if let cursor = cursor {
-            startIndex = try cursor.asInt
-            guard startIndex >= 0 else {
-                throw StorageError.invalidInput(message: "Malformed cursor provided.")
-            }
-        } else {
-            startIndex = 0
+        guard limit > 0 else {
+            throw StorageError.invalidInput(message: "Limit must be positive.")
         }
-        let endIndex = min(startIndex + limit, self.nodeOrder.endIndex)
-        let ids = self.nodeOrder[startIndex..<endIndex]
-        let nodes = try ids.map { id throws(StorageError) -> Node in
-            guard let node = self.nodes[id] else {
+        var nextId: UUID?
+        if let cursor {
+            nextId = try cursor.asUUID
+        } else if let firstNode = self.firstNode {
+            nextId = firstNode
+        } else {
+            return StorePage(items: [], nextCursor: nil)
+        }
+        var nodes: [Node] = []
+        var processedItems = 0
+        repeat {
+            guard let id = nextId else {
+                break
+            }
+            guard let node = self.nodes[id], let linkedList = self.ids[node] else {
                 throw StorageError.corruptedStore(message: "Missing node at ID \(id)")
             }
-            return node
-        }
-        let cursor = endIndex != self.nodeOrder.endIndex ? StoreCursor(index: endIndex) : nil
-        return StorePage(items: nodes, nextCursor: cursor)
+            nodes.append(node)
+            processedItems += 1
+            nextId = linkedList.next
+        } while processedItems < limit
+        let nextCursor = nextId.map { StoreCursor(id: $0) }
+        return StorePage(items: nodes, nextCursor: nextCursor)
     }
 
     /// Reset the store by removing all nodes, edges, and initial nodes.
     public func reset() async throws(StorageError) {
         self.edges.removeAll()
         self.nodes.removeAll()
-        self.nodeOrder.removeAll()
+        self.firstNode = nil
+        self.lastNode = nil
         self.ids.removeAll()
         self.initialNodes.removeAll()
     }
@@ -234,6 +266,18 @@ public actor InMemoryStore: KripkeStructureStore {
 
 /// Add integer conversion helper for cursor.
 extension StoreCursor {
+    /// The cursor as a uuid.
+    @inlinable var asUUID: UUID {
+        get throws(StorageError) {
+            try self.token.withUnsafeBytes { pointer throws(StorageError) -> UUID in
+                guard let uuid = pointer.assumingMemoryBound(to: uuid_t.self).baseAddress?.pointee else {
+                    throw StorageError.invalidInput(message: "malformed cursor.")
+                }
+                return UUID(uuid: uuid)
+            }
+        }
+    }
+
     /// The cursor as an index.
     @inlinable var asInt: Int {
         get throws(StorageError) {
@@ -250,5 +294,31 @@ extension StoreCursor {
     init(index: Int) {
         var indexCopy = index
         self.init(token: withUnsafeBytes(of: &indexCopy) { Data($0) })
+    }
+
+    /// Construct from uuid.
+    init(id: UUID) {
+        self.init(token: withUnsafeBytes(of: id.uuid) { Data($0) })
+    }
+}
+
+/// A linked list representation of nodes using UUIDs.
+@usableFromInline
+struct NodeLinkedList {
+    /// The current node's UUID.
+    @usableFromInline var current: UUID
+
+    /// The previous node's UUID, if any.
+    @usableFromInline var previous: UUID?
+
+    /// The next node's UUID, if any.
+    @usableFromInline var next: UUID?
+
+    /// Initialize a linked list node with the given current, previous, and next UUIDs.
+    @inlinable
+    init(current: UUID, previous: UUID?, next: UUID?) {
+        self.current = current
+        self.previous = previous
+        self.next = next
     }
 }
