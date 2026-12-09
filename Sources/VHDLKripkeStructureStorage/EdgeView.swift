@@ -2,7 +2,7 @@ import Foundation
 import VHDLKripkeStructures
 
 /// An ordered outgoing edge list associated with its source node.
-public struct EdgeView: Sendable {
+public struct EdgeView: Equatable, Hashable, Codable, Sendable {
 
     /// The source node.
     public let node: Node

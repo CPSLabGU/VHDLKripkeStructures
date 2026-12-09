@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The token is specific to the store and query that produced it. Its representation is owned by the store
 /// implementation and must not be interpreted by callers.
-public struct StoreCursor: Sendable, Hashable {
+public struct StoreCursor: Sendable, Equatable, Hashable, Codable {
 
     /// The backend-owned cursor representation.
     public let token: Data
