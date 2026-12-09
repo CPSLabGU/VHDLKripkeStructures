@@ -74,10 +74,10 @@ public actor InMemoryStore: KripkeStructureStore {
         let firstNode = self.firstNode
         let lastNode = self.lastNode
         do {
-            try nodes.forEach { (node: Node) throws(StorageError) in
+            for node in nodes {
                 if let id = self.ids[node] {
                     ids.append(id.current)
-                    return
+                    continue
                 }
                 let id = try self.performAddNode(node: node)
                 ids.append(id)
