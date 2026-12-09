@@ -158,6 +158,13 @@ struct GPUFrontierExpanderTests {
             structures: structures
         )
         let exploration = expander.explore(initialKeys: initialKeys) { _, _ in }
+        var edgeOffset = 0
+        for edgeCount in exploration.edgeCounts {
+            let end = edgeOffset + Int(edgeCount)
+            let targets = exploration.edgeTargets[edgeOffset..<end]
+            #expect(Set(targets).count == targets.count)
+            edgeOffset = end
+        }
         let actual = try materialize(
             exploration: exploration,
             initialKeys: initialKeys,

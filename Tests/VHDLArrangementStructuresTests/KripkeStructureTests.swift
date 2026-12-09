@@ -42,6 +42,97 @@ struct KripkeStructureTests {
         #expect(actual == expected)
     }
 
+    @Test("CPU traversal preserves the multi-machine graph.")
+    func testCPUMultipleMachineArrangement() async {
+        let actual = await KripkeStructure(
+            arrangement: .pingPongQuickTimerArrangement,
+            kripkeStructures: [.pingPong(): .pingPong, .quickTimer(): .quickTimer],
+            engine: .CPU
+        )
+        #expect(actual == KripkeStructure.combinedStructure)
+    }
+
+    /// Check multiple and empty initial-state sets during CPU construction.
+    @Test("CPU traversal preserves multiple and empty initial-state sets.")
+    func testCPUInitialStates() async {
+        let original = KripkeStructure.pingPong
+        let initialSets: [Set<Node>] = [[original.nodes[0], original.nodes[4]], []]
+        for initialStates in initialSets {
+            let component = KripkeStructure(
+                nodes: original.nodes,
+                edges: original.edges,
+                initialStates: initialStates
+            )
+            let actual = await KripkeStructure(
+                arrangement: .pingPongArrangement,
+                kripkeStructures: [.pingPong(): component],
+                engine: .CPU
+            )
+            #expect(actual.initialStates == Set(initialStates.map(\.toPingPongNode)))
+            #expect(actual.initialStates.isSubset(of: Set(actual.nodes)))
+            if initialStates.isEmpty {
+                #expect(actual.nodes.isEmpty)
+                #expect(actual.edges.isEmpty)
+            }
+        }
+    }
+
+    /// Check real component and combined structures for repeated targets.
+    @Test("Component and combined structures have unique edge targets per source.")
+    func testRealStructuresHaveUniqueEdges() async {
+        let components: [KripkeStructure] = [.pingPongSingle, .pingPong, .quickTimer]
+        #expect(KripkeStructure.pingPong.edges.values.contains { $0.count > 1 })
+        for structure in components {
+            #expect(!structure.edges.isEmpty)
+            for edges in structure.edges.values {
+                #expect(Set(edges.map(\.target)).count == edges.count)
+            }
+        }
+
+        let engines: [Engine] = Engine.default == .CPU ? [.CPU] : [.CPU, .default]
+        for engine in engines {
+            let single = await KripkeStructure(
+                arrangement: .pingPongArrangement,
+                kripkeStructures: [.pingPong(): .pingPongSingle],
+                engine: engine
+            )
+            let combined = await KripkeStructure(
+                arrangement: .pingPongQuickTimerArrangement,
+                kripkeStructures: [.pingPong(): .pingPong, .quickTimer(): .quickTimer],
+                engine: engine
+            )
+            #expect(combined == KripkeStructure.combinedStructure)
+            for structure in [single, combined] {
+                #expect(!structure.edges.isEmpty)
+                for edges in structure.edges.values {
+                    #expect(Set(edges.map(\.target)).count == edges.count)
+                }
+            }
+        }
+    }
+
+    @Test("CPU traversal removes duplicate transitions from both machines.")
+    func testCPUMultipleMachineDuplicateEdges() async {
+        func duplicateEdges(_ structure: KripkeStructure) -> KripkeStructure {
+            KripkeStructure(
+                nodes: structure.nodes,
+                edges: structure.edges.mapValues { $0.flatMap { [$0, $0] } },
+                initialStates: structure.initialStates
+            )
+        }
+
+        let actual = await KripkeStructure(
+            arrangement: .pingPongQuickTimerArrangement,
+            kripkeStructures: [
+                .pingPong(): duplicateEdges(.pingPong),
+                .quickTimer(): duplicateEdges(.quickTimer),
+            ],
+            engine: .CPU
+        )
+
+        #expect(actual == KripkeStructure.combinedStructure)
+    }
+
     /// Test that a writer can change a shared signal while another machine retains its input.
     @Test("Shared output changes retain their incoming edge.")
     func testSharedOutputChange() async throws {
@@ -70,7 +161,7 @@ struct KripkeStructureTests {
     }
 
     /// Test duplicate edges do not repeatedly schedule cyclic jobs.
-    @Test("Duplicate cyclic edges preserve edges without repeating jobs.")
+    @Test("Duplicate cyclic edges are removed without repeating jobs.")
     func testDuplicateCyclicEdges() async {
         let first = KripkeStructure.pingPong.nodes[0]
         let second = KripkeStructure.pingPong.nodes[2]
@@ -85,13 +176,58 @@ struct KripkeStructureTests {
         let result = await processor.combineKripkeStructures(
             arrangement: .pingPongArrangement,
             kripkeStructures: [.pingPong(): structure],
-            engine: .default
+            engine: .CPU
         )
         let processedCount = await processor.allEdges.count
         #expect(processedCount == 2)
         #expect(result.nodes.count == 2)
-        #expect(result.edges[first.toPingPongNode]?.count == 2)
-        #expect(result.edges[second.toPingPongNode]?.count == 2)
+        #expect(result.edges[first.toPingPongNode] == [forward.toPingPongEdge])
+        #expect(result.edges[second.toPingPongNode] == [backward.toPingPongEdge])
+    }
+
+    @Test("CPU traversal removes duplicate edges through converging paths in order.")
+    func testCPUConvergingPaths() async {
+        let first = KripkeStructure.pingPong.nodes[0]
+        let left = KripkeStructure.pingPong.nodes[2]
+        let right = Node(
+            type: left.type,
+            currentState: left.currentState,
+            executeOnEntry: left.executeOnEntry,
+            nextState: .pong,
+            properties: left.properties
+        )
+        let joined = KripkeStructure.pingPong.nodes[4]
+        let nodes = [first, left, right, joined]
+        let edges: [Node: [Edge]] = [
+            first: [
+                Edge(target: left, cost: .read),
+                Edge(target: right, cost: .read),
+                Edge(target: left, cost: .read),
+            ],
+            left: [Edge(target: joined, cost: .write)],
+            right: [Edge(target: joined, cost: .write)],
+            joined: [Edge(target: left, cost: .read)],
+        ]
+        let structure = KripkeStructure(nodes: nodes, edges: edges, initialStates: [first])
+        var expectedEdges = edges
+        expectedEdges[first] = [Edge(target: left, cost: .read), Edge(target: right, cost: .read)]
+        let expected = KripkeStructure(
+            nodes: nodes.map(\.toPingPongNode),
+            edges: Dictionary(
+                uniqueKeysWithValues: expectedEdges.map {
+                    ($0.key.toPingPongNode, $0.value.map(\.toPingPongEdge))
+                }
+            ),
+            initialStates: [first.toPingPongNode]
+        )
+
+        let actual = await KripkeStructure(
+            arrangement: .pingPongArrangement,
+            kripkeStructures: [.pingPong(): structure],
+            engine: .CPU
+        )
+
+        #expect(actual == expected)
     }
 }
 

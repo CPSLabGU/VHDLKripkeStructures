@@ -2,8 +2,55 @@ import Foundation
 import VHDLMachines
 import VHDLParsing
 
+/// A Cartesian product that generates combinations on demand.
+struct CartesianProduct<Factor: Collection>: Sequence {
+    /// The collections to combine.
+    let factors: [Factor]
+
+    /// Create an iterator over the product.
+    func makeIterator() -> Iterator {
+        Iterator(factors: factors)
+    }
+
+    /// Iterates over each combination of the input collections.
+    struct Iterator: IteratorProtocol {
+        private let factors: [Factor]
+        private var indices: [Factor.Index]
+        private var isFinished: Bool
+
+        /// Initialise the iterator.
+        init(factors: [Factor]) {
+            self.factors = factors
+            self.indices = factors.map(\.startIndex)
+            self.isFinished = factors.contains { $0.isEmpty }
+        }
+
+        /// Return the next combination.
+        mutating func next() -> [Factor.Element]? {
+            guard !isFinished else {
+                return nil
+            }
+            let result = factors.indices.map { factors[$0][indices[$0]] }
+            for index in factors.indices.reversed() {
+                factors[index].formIndex(after: &indices[index])
+                if indices[index] != factors[index].endIndex {
+                    return result
+                }
+                indices[index] = factors[index].startIndex
+            }
+            isFinished = true
+            return result
+        }
+    }
+}
+
 /// Add cartesian product.
 extension Array where Element: Collection {
+    /// The Cartesian product of the collections, generated on demand.
+    var lazyCartesianProduct: CartesianProduct<Element> {
+        CartesianProduct(factors: self)
+    }
+
     /// The cartesian product of the array of collections.
     ///
     /// For example, `[[1, 2], [3, 4]].cartesianProduct` will produce `[[1, 3], [1, 4], [2, 3], [2, 4]]`.

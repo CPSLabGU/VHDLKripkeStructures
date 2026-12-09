@@ -41,8 +41,33 @@ struct ArrayTests {
     func testCartesianProductEdgeCases() {
         #expect([[Int]]().cartesianProduct == [[]])
         #expect([[1, 2], []].cartesianProduct.isEmpty)
+        #expect([[1], [], [2]].cartesianProduct.isEmpty)
         #expect([[1], [2, 3], [4]].cartesianProduct == [[1, 2, 4], [1, 3, 4]])
+        #expect([[1, 1], [2, 3]].cartesianProduct == [[1, 2], [1, 3], [1, 2], [1, 3]])
+        #expect(
+            [[1, 2], [3, 4], [5, 6]].cartesianProduct == [
+                [1, 3, 5], [1, 3, 6], [1, 4, 5], [1, 4, 6],
+                [2, 3, 5], [2, 3, 6], [2, 4, 5], [2, 4, 6],
+            ]
+        )
         #expect([Set([1])].cartesianProduct == [[1]])
+    }
+
+    /// Lazy products preserve ordering and can be consumed without evaluating every combination.
+    @Test("Lazy Cartesian products preserve ordering and support partial iteration.")
+    func testLazyCartesianProduct() {
+        let factors = [[1, 2], [3, 4], [5, 6]]
+        #expect(Array(factors.lazyCartesianProduct) == factors.cartesianProduct)
+        #expect(Array([[Int]]().lazyCartesianProduct) == [[]])
+        #expect(Array([[1], [], [2]].lazyCartesianProduct).isEmpty)
+        #expect(Array([[1, 1], [2, 3]].lazyCartesianProduct) == [[1, 2], [1, 3], [1, 2], [1, 3]])
+        let slices = [Array(0..<5)[1..<3], Array(5..<10)[2..<4]]
+        #expect(Array(slices.lazyCartesianProduct) == slices.cartesianProduct)
+        #expect(Array([Set([1])].lazyCartesianProduct) == [[1]])
+
+        let largeProduct = Array(repeating: [0, 1], count: 80).lazyCartesianProduct
+        let first = Array(repeating: 0, count: 80)
+        #expect(Array(largeProduct.prefix(2)) == [first, Array(repeating: 0, count: 79) + [1]])
     }
 
     /// Concurrent map on an empty collection.

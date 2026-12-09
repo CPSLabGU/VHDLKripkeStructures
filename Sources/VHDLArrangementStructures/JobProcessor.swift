@@ -70,15 +70,17 @@ actor JobProcessor {
             let jobs: [Job]
             if scopedNodes.allSatisfy({ !$0.isEmpty }) {
                 jobs = scopedNodes
-                    .cartesianProduct
+                    .lazyCartesianProduct
                     .map {
                         Job(node: CombinedNode(scopedNodes: $0), arrangement: arrangement)
                     }
             } else {
                 jobs = []
             }
-            let newEdges = jobs.map {
-                Edge(target: Node(node: $0.node, arrangement: arrangement), cost: cost)
+            var seenEdges: Set<Edge> = []
+            let newEdges = jobs.compactMap {
+                let edge = Edge(target: Node(node: $0.node, arrangement: arrangement), cost: cost)
+                return seenEdges.insert(edge).inserted ? edge : nil
             }
             self.init(sourceNode: sourceNode, jobs: jobs, edges: newEdges)
         }
@@ -154,13 +156,21 @@ actor JobProcessor {
                 // print("Initial states: \(structure.initialStates.sorted())")
                 return reachableInitialStates.map { ScopedNode(instance: instance, node: $0) }
             }
-        let jobNodes = await scopedNodes.cartesianProduct.concurrentMap { CombinedNode(scopedNodes: $0) }
-        let initialJobs = await jobNodes.concurrentMap { Job(node: $0, arrangement: arrangement) }
-        print("...Done! Found \(jobNodes.count) initial nodes.")
-        print("Folding Kripke structures together...")
         var scheduledJobs: Set<Job> = []
-        self.jobs = initialJobs.filter { scheduledJobs.insert($0).inserted }
-        let initialNodes = Set(await jobNodes.concurrentMap { Node(node: $0, arrangement: arrangement) })
+        var initialNodes: Set<Node> = []
+        var initialCount = 0
+        self.jobs = []
+        for combination in scopedNodes.lazyCartesianProduct {
+            let combinedNode = CombinedNode(scopedNodes: combination)
+            let job = Job(node: combinedNode, arrangement: arrangement)
+            if scheduledJobs.insert(job).inserted {
+                self.jobs.append(job)
+            }
+            initialNodes.insert(Node(node: combinedNode, arrangement: arrangement))
+            initialCount += 1
+        }
+        print("...Done! Found \(initialCount) initial nodes.")
+        print("Folding Kripke structures together...")
         self.nodes = initialNodes
         self.allEdges = [:]
         var dispatchedNodes: Set<Node> = []
