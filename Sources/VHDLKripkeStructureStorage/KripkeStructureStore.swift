@@ -116,6 +116,14 @@ public protocol KripkeStructureStore: Sendable {
     /// - SeeAlso: ``Node``, ``StoreCursor``, ``StorePage``.
     func initialNodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node>
 
+    /// Check if a node is marked as an initial node in the store.
+    ///
+    /// - Parameter node: The UUID of the node to check.
+    /// - Returns: `true` if the node is initial, `false` otherwise.
+    /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``.
+    func isInitial(node: UUID) async throws -> Bool
+
     /// Mark a node as an initial node in the store.
     ///
     /// - Parameter node: The UUID of the node to mark as initial.
