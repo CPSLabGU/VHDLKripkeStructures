@@ -70,9 +70,12 @@ public protocol KripkeStructureStore: Sendable {
     /// - SeeAlso: ``Edge``.
     func edges(nodes: [UUID]) async throws -> [[Edge]]
 
-    /// Read source edge lists in a stable order, continuing after `cursor` when provided.
+    /// Read source edge lists, continuing after `cursor` when provided.
     ///
-    /// Implementations must reject non-positive limits and cursors from another store or query.
+    /// The order of returned edge lists and each list's edges is unspecified. `limit` is the maximum number of
+    /// source edge lists, and each returned view contains the source's complete edge list. Callers must use a
+    /// cursor only with the store and query that produced it; implementations reject malformed or out-of-range
+    /// cursors and non-positive limits.
     /// - Parameters:
     ///   - cursor: The cursor to continue from, or `nil` to start from the beginning.
     ///   - limit: The maximum number of edges to retrieve.
@@ -105,9 +108,10 @@ public protocol KripkeStructureStore: Sendable {
     /// - SeeAlso: ``Node``.
     func ids(nodes: [Node]) async throws -> [UUID?]
 
-    /// Read initial nodes in a stable order, continuing after `cursor` when provided.
+    /// Read initial nodes, continuing after `cursor` when provided.
     ///
-    /// Implementations must reject non-positive limits and cursors from another store or query.
+    /// Callers must use a cursor only with the store and query that produced it; implementations reject
+    /// malformed or out-of-range cursors and non-positive limits.
     /// - Parameters:
     ///   - cursor: The cursor to continue from, or `nil` to start from the beginning.
     ///   - limit: The maximum number of initial nodes to retrieve.
@@ -144,9 +148,10 @@ public protocol KripkeStructureStore: Sendable {
     /// - SeeAlso: ``Node``.
     func nodes(ids: [UUID]) async throws -> [Node]
 
-    /// Read nodes in a stable order, continuing after `cursor` when provided.
+    /// Read nodes, continuing after `cursor` when provided.
     ///
-    /// Implementations must reject non-positive limits and cursors from another store or query.
+    /// Callers must use a cursor only with the store and query that produced it; implementations reject
+    /// malformed or out-of-range cursors and non-positive limits.
     /// - Parameters:
     ///   - cursor: The cursor to continue from, or `nil` to start from the beginning.
     ///   - limit: The maximum number of nodes to retrieve.

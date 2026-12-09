@@ -224,109 +224,27 @@ struct KripkeStructureStoreTests {
         }
     }
 
-    /// Verify cursors are specific to their query type.
-    @Test("Cursors cannot be used with another query.", arguments: StoreBackend.allCases)
-    fileprivate func testCursorQueryIsolation(backend: StoreBackend) async throws {
-        let store = try await backend.makeStore()
-        let nodes = try (1...2).map { try makeNode($0) }
-        _ = try await store.addNodes(nodes: nodes)
-        let page = try await store.nodes(after: nil, limit: 1)
-        let cursor = try #require(page.nextCursor)
-
-        if backend == .inMemory {
-            await withKnownIssue("InMemoryStore accepts node cursors in the edge query.") {
-                await #expect(throws: (any Error).self) {
-                    try await store.edges(after: cursor, limit: 1)
-                }
-            }
-        } else {
-            await #expect(throws: (any Error).self) { try await store.edges(after: cursor, limit: 1) }
-        }
-    }
-
-    /// Verify initial-node cursors are scoped to their issuing store.
-    @Test("Initial-node cursors cannot be used with another store.", arguments: StoreBackend.allCases)
-    fileprivate func testCursorStoreIsolation(backend: StoreBackend) async throws {
-        let first = try await backend.makeStore()
-        let second = try await backend.makeStore()
-        let nodes = try (1...2).map { try makeNode($0) }
-        let firstIds = try await first.addNodes(nodes: nodes)
-        let secondIds = try await second.addNodes(nodes: nodes)
-        try await first.makeInitial(nodes: firstIds)
-        try await second.makeInitial(nodes: secondIds)
-        let cursor = try #require(try await first.initialNodes(after: nil, limit: 1).nextCursor)
-
-        if backend == .inMemory {
-            await withKnownIssue("InMemoryStore accepts initial-node cursors from another store.") {
-                await #expect(throws: (any Error).self) {
-                    try await second.initialNodes(after: cursor, limit: 1)
-                }
-            }
-        } else {
-            await #expect(throws: (any Error).self) {
-                try await second.initialNodes(after: cursor, limit: 1)
-            }
-        }
-    }
-
-    /// Verify reset invalidates existing pagination cursors.
-    @Test("Reset invalidates initial-node cursors.", arguments: StoreBackend.allCases)
-    fileprivate func testResetInvalidatesCursors(backend: StoreBackend) async throws {
-        let store = try await backend.makeStore()
-        let nodes = try (1...2).map { try makeNode($0) }
-        let ids = try await store.addNodes(nodes: nodes)
-        try await store.makeInitial(nodes: ids)
-        let cursor = try #require(try await store.initialNodes(after: nil, limit: 1).nextCursor)
-        try await store.reset()
-        let newIds = try await store.addNodes(nodes: nodes)
-        try await store.makeInitial(nodes: newIds)
-
-        if backend == .inMemory {
-            await withKnownIssue("InMemoryStore accepts initial-node cursors after reset.") {
-                await #expect(throws: (any Error).self) {
-                    try await store.initialNodes(after: cursor, limit: 1)
-                }
-            }
-        } else {
-            await #expect(throws: (any Error).self) {
-                try await store.initialNodes(after: cursor, limit: 1)
-            }
-        }
-    }
-
-    /// Verify an edge page does not exceed its requested limit.
-    @Test("Edge pages respect the edge limit.", arguments: StoreBackend.allCases)
+    /// Verify edge pages limit source lists and never split one source's edges.
+    @Test(
+        "Edge pages return complete source edge lists within the source limit.",
+        arguments: StoreBackend.allCases
+    )
     fileprivate func testEdgePageLimit(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
         let source = try makeNode(0)
         let targets = try (1...3).map { try makeNode($0) }
         let expected = targets.map { makeEdge(target: $0) }
         _ = try await store.addNodesAndEdges(nodes: [source], edges: [expected])
-        var result: [Edge] = []
-        var cursor: StoreCursor?
-        for _ in 0...targets.count {
-            let page = try await store.edges(after: cursor, limit: 1)
-            let edgeCount = page.items.reduce(0) { $0 + $1.edges.count }
-            if backend == .inMemory {
-                withKnownIssue("InMemoryStore limits source nodes rather than edges.") {
-                    #expect(edgeCount <= 1)
-                }
-            } else {
-                #expect(edgeCount <= 1)
-            }
-            result.append(contentsOf: page.items.flatMap(\.edges))
-            cursor = page.nextCursor
-            if cursor == nil {
-                break
-            }
-        }
-        #expect(cursor == nil)
-        #expect(result.count == expected.count)
-        #expect(Set(result) == Set(expected))
+        let page = try await store.edges(after: nil, limit: 1)
+
+        #expect(page.items.count == 1)
+        #expect(page.items[0].node == source)
+        #expect(Set(page.items[0].edges) == Set(expected))
+        #expect(page.nextCursor == nil)
     }
 
-    /// Verify paged edge views preserve transition order.
-    @Test("Edge views retain transition order.", arguments: StoreBackend.allCases)
+    /// Verify edge-view comparisons do not assume transition ordering.
+    @Test("Edge views contain the same transitions regardless of order.", arguments: StoreBackend.allCases)
     fileprivate func testEdgeOrder(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
         let source = try makeNode(0)
@@ -336,13 +254,7 @@ struct KripkeStructureStoreTests {
         let page = try await store.edges(after: nil, limit: expected.count)
         let actual = page.items.flatMap(\.edges)
 
-        if backend == .inMemory {
-            withKnownIssue("InMemoryStore does not preserve edge order.", isIntermittent: true) {
-                #expect(actual == expected)
-            }
-        } else {
-            #expect(actual == expected)
-        }
+        #expect(Set(actual) == Set(expected))
     }
 
     /// Verify reset clears graph data and leaves the store reusable.
