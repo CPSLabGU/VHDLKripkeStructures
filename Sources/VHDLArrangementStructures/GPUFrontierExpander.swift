@@ -662,15 +662,23 @@ final class GPUFrontierExpander {
         }
         let instanceCount = self.instances.count
         let chunkLimit = max(1, min(1 << 20, Self.scratchElements / (instanceCount * self.maxEdges)))
-        let scratch = self.makeBuffer(length: chunkLimit * instanceCount * self.maxEdges * 4)
-        let counts = self.makeBuffer(length: chunkLimit * instanceCount * 4)
-        let totals = self.makeBuffer(length: chunkLimit * 4)
-        let offsets = self.makeBuffer(length: (chunkLimit + 1) * 4)
+        var chunkCapacity = max(1, min(chunkLimit, self.nodeCount))
+        var scratch = self.makeBuffer(length: chunkCapacity * instanceCount * self.maxEdges * 4)
+        var counts = self.makeBuffer(length: chunkCapacity * instanceCount * 4)
+        var totals = self.makeBuffer(length: chunkCapacity * 4)
+        var offsets = self.makeBuffer(length: (chunkCapacity + 1) * 4)
         var config = self.config
         var result = Exploration()
         var processed = 0
         while processed < self.nodeCount {
             let chunk = min(chunkLimit, self.nodeCount - processed)
+            if chunk > chunkCapacity {
+                chunkCapacity = min(chunkLimit, max(chunk, chunkCapacity * 2))
+                scratch = self.makeBuffer(length: chunkCapacity * instanceCount * self.maxEdges * 4)
+                counts = self.makeBuffer(length: chunkCapacity * instanceCount * 4)
+                totals = self.makeBuffer(length: chunkCapacity * 4)
+                offsets = self.makeBuffer(length: (chunkCapacity + 1) * 4)
+            }
             self.errors.contents().storeBytes(of: 0, as: UInt32.self)
             var chunkParams = SIMD2<UInt32>(UInt32(processed), UInt32(chunk))
             self.run { encoder in

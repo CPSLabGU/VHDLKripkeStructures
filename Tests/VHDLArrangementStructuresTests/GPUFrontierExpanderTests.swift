@@ -93,6 +93,53 @@ struct GPUFrontierExpanderTests {
         #expect(!progressWasReported)
     }
 
+    /// A growing frontier retains every transition when scratch buffers expand.
+    @Test("GPU exploration handles a growing frontier.")
+    func testGrowingFrontier() throws {
+        let first = KripkeStructure.pingPong.nodes[0]
+        let successors = (0..<8).map { index in
+            Node(
+                type: .write,
+                currentState: first.currentState,
+                executeOnEntry: first.executeOnEntry,
+                nextState: .ping,
+                properties: first.properties.merging([.counter: .integer(value: index)]) { _, new in new }
+            )
+        }
+        var edges = Dictionary(
+            uniqueKeysWithValues: successors.map { ($0, [Edge(target: first, cost: .write)]) }
+        )
+        edges[first] = successors.map { Edge(target: $0, cost: .read) }
+        let structure = KripkeStructure(nodes: [first] + successors, edges: edges, initialStates: [first])
+        let instance = MachineInstance.pingPong()
+        let expander = try #require(
+            GPUFrontierExpander(
+                arrangement: .pingPongArrangement,
+                kripkeStructures: [instance: structure]
+            )
+        )
+        let initialKey = try #require(expander.key(for: CombinedNode(nodes: [first], instances: [instance])))
+        let exploration = expander.explore(initialKeys: [initialKey]) { _, _ in }
+
+        try #require(exploration.keys.count == 9)
+        try #require(exploration.edgeCounts.sorted() == Array(repeating: UInt32(1), count: 8) + [8])
+        try #require(exploration.edgeTargets.count == 16)
+        let initialIndex = try #require(exploration.keys.firstIndex(of: initialKey))
+        var edgeOffset = 0
+        for (index, edgeCount) in exploration.edgeCounts.enumerated() {
+            let end = edgeOffset + Int(edgeCount)
+            let targets = exploration.edgeTargets[edgeOffset..<end]
+            if index == initialIndex {
+                #expect(targets.count == 8)
+                #expect(Set(targets).count == 8)
+                #expect(!targets.contains(UInt32(initialIndex)))
+            } else {
+                #expect(Array(targets) == [UInt32(initialIndex)])
+            }
+            edgeOffset = end
+        }
+    }
+
     /// GPU traversal reaches a cycle once while retaining duplicate transitions.
     @Test("GPU exploration preserves duplicate cyclic edges.")
     func testExplorationPreservesDuplicateCyclicEdges() throws {
