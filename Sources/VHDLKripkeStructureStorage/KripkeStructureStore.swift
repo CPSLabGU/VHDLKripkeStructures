@@ -13,6 +13,7 @@ public protocol KripkeStructureStore: Sendable {
     ///   - node: The UUID of the node to add edges to.
     ///   - edges: The edges to add to the node.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Edge``.
     func addEdges(node: UUID, edges: [Edge]) async throws
 
     /// Add edges to multiple nodes.
@@ -24,6 +25,7 @@ public protocol KripkeStructureStore: Sendable {
     ///   - nodes: The UUIDs of the nodes to add edges to.
     ///   - edges: The edges to add to the nodes.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Edge``.
     func addEdges(nodes: [UUID], edges: [[Edge]]) async throws
 
     /// Add a single node to the store if it doesn't exist.
@@ -31,6 +33,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameter node: The node to add.
     /// - Returns: The UUID of the added or existing node.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``.
     func addNode(node: Node) async throws -> UUID
 
     /// Add multiple nodes to the store if they don't exist.
@@ -38,6 +41,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameter nodes: The nodes to add.
     /// - Returns: The UUIDs of the added or existing nodes.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``.
     func addNodes(nodes: [Node]) async throws -> [UUID]
 
     /// Add multiple nodes and their corresponding edges to the store.
@@ -47,6 +51,7 @@ public protocol KripkeStructureStore: Sendable {
     ///   - edges: The edges to add for each node.
     /// - Returns: The UUIDs of the added or existing nodes.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``, ``Edge``.
     func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws -> [UUID]
 
     /// Retrieve all edges for a given node.
@@ -54,6 +59,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameter node: The UUID of the node to retrieve edges for.
     /// - Returns: The edges for the specified node.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Edge``.
     func edges(node: UUID) async throws -> [Edge]
 
     /// Retrieve all edges for the given nodes.
@@ -61,11 +67,18 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameter nodes: The UUIDs of the nodes to retrieve edges for.
     /// - Returns: The edges for the specified nodes.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Edge``.
     func edges(nodes: [UUID]) async throws -> [[Edge]]
 
     /// Read source edge lists in a stable order, continuing after `cursor` when provided.
     ///
     /// Implementations must reject non-positive limits and cursors from another store or query.
+    /// - Parameters:
+    ///   - cursor: The cursor to continue from, or `nil` to start from the beginning.
+    ///   - limit: The maximum number of edges to retrieve.
+    /// - Returns: A page of edges after the specified cursor.
+    /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``EdgeView``, ``StoreCursor``, ``StorePage``.
     func edges(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<EdgeView>
 
     /// Check if a node exists in the store.
@@ -73,6 +86,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameter node: The node to check for existence.
     /// - Returns: `true` if the node exists, `false` otherwise.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``.
     func exists(node: Node) async throws -> Bool
 
     /// Retrieve the UUID of a given node if it exists.
@@ -80,6 +94,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameter node: The node to retrieve the UUID for.
     /// - Returns: The UUID of the node if it exists, `nil` otherwise.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``.
     func id(node: Node) async throws -> UUID?
 
     /// Retrieve the UUIDs of the given nodes.
@@ -87,11 +102,18 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameter nodes: The nodes to retrieve UUIDs for.
     /// - Returns: The UUIDs of the nodes, with `nil` for nodes that do not exist.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``.
     func ids(nodes: [Node]) async throws -> [UUID?]
 
     /// Read initial nodes in a stable order, continuing after `cursor` when provided.
     ///
     /// Implementations must reject non-positive limits and cursors from another store or query.
+    /// - Parameters:
+    ///   - cursor: The cursor to continue from, or `nil` to start from the beginning.
+    ///   - limit: The maximum number of initial nodes to retrieve.
+    /// - Returns: A page of initial nodes after the specified cursor.
+    /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``, ``StoreCursor``, ``StorePage``.
     func initialNodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node>
 
     /// Mark a node as an initial node in the store.
@@ -111,11 +133,18 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameter ids: The UUIDs of the nodes to retrieve.
     /// - Returns: The nodes corresponding to the given UUIDs.
     /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``.
     func nodes(ids: [UUID]) async throws -> [Node]
 
     /// Read nodes in a stable order, continuing after `cursor` when provided.
     ///
     /// Implementations must reject non-positive limits and cursors from another store or query.
+    /// - Parameters:
+    ///   - cursor: The cursor to continue from, or `nil` to start from the beginning.
+    ///   - limit: The maximum number of nodes to retrieve.
+    /// - Returns: A page of nodes after the specified cursor.
+    /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``, ``StoreCursor``, ``StorePage``.
     func nodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node>
 
     /// Reset the store, clearing all nodes and edges.
