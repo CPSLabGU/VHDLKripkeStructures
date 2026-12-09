@@ -14,7 +14,7 @@ let package = Package(
         // packages.
         .library(
             name: "VHDLKripkeStructures",
-            targets: ["VHDLKripkeStructures", "VHDLArrangementStructures"]
+            targets: ["VHDLKripkeStructures", "VHDLArrangementStructures", "VHDLKripkeStructureStorage"]
         )
     ],
     dependencies: [
@@ -41,7 +41,14 @@ let package = Package(
                 .product(name: "VHDLParsing", package: "VHDLParsing"),
                 .product(name: "VHDLMachines", package: "VHDLMachines"),
                 .target(name: "VHDLKripkeStructures"),
+                .target(name: "VHDLKripkeStructureStorage"),
             ]
+        ),
+        .target(
+            name: "VHDLKripkeStructureStorage",
+            dependencies: [
+                .target(name: "VHDLKripkeStructures")
+            ],
         ),
         .testTarget(
             name: "VHDLKripkeStructuresTests",
@@ -55,6 +62,16 @@ let package = Package(
             dependencies: [
                 .target(name: "VHDLKripkeStructures"),
                 .target(name: "VHDLArrangementStructures"),
+                .target(name: "VHDLKripkeStructureStorage"),
+                .product(name: "VHDLParsing", package: "VHDLParsing"),
+                .product(name: "VHDLMachines", package: "VHDLMachines"),
+            ]
+        ),
+        .testTarget(
+            name: "VHDLKripkeStructureStorageTests",
+            dependencies: [
+                .target(name: "VHDLKripkeStructures"),
+                .target(name: "VHDLKripkeStructureStorage"),
                 .product(name: "VHDLParsing", package: "VHDLParsing"),
                 .product(name: "VHDLMachines", package: "VHDLMachines"),
             ]
