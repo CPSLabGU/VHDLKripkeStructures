@@ -11,6 +11,16 @@ public actor SQLiteStore: KripkeStructureStore {
     /// The decoder used for stored model payloads.
     let decoder: JSONDecoder
 
+    /// Obtain the open connection, rejecting operations after closure.
+    var database: SQLiteConnection {
+        get throws {
+            guard let connection else {
+                throw StorageError.invalidInput(message: "SQLite store is closed.")
+            }
+            return connection
+        }
+    }
+
     /// Open a SQLite store, starting with an empty graph unless requested otherwise.
     ///
     /// A nil URL creates an ephemeral SQLite database in memory. Existing files must be databases
@@ -40,6 +50,67 @@ public actor SQLiteStore: KripkeStructureStore {
         self.encoder = encoder
         self.decoder = decoder
         self.connection = database
+    }
+
+    /// Construct a store from a versioned JSON Lines graph file.
+    ///
+    /// The file is decoded incrementally and retains its serialized node IDs.
+    /// - Parameters:
+    ///   - contentsOfJSONLines: URL of a JSON Lines file produced by
+    /// ``KripkeStructureStore/writeJSONLines(to:encoder:pageSize:)``.
+    ///   - decoder: Decoder used for each record.
+    /// - Throws: An error if the URL cannot be read or the file is malformed or unsupported.
+    public init(
+        contentsOfJSONLines fileURL: URL,
+        decoder: JSONDecoder = JSONDecoder(),
+        fileURL db: URL? = nil,
+        reset: Bool = true,
+    ) async throws {
+        try self.init(fileURL: db, reset: reset)
+        try await KripkeStructureStoreJSONLinesImporter.load(from: fileURL, into: self, decoder: decoder)
+    }
+
+    /// Validate ownership and schema version before creating or resetting a database.
+    private static func configure(_ database: SQLiteConnection, reset: Bool) throws {
+        let application = try database.statement("PRAGMA application_id") {
+            _ = try database.next($0)
+            return sqlite3_column_int64($0, 0)
+        }
+        let version = try database.statement("PRAGMA user_version") {
+            _ = try database.next($0)
+            return sqlite3_column_int64($0, 0)
+        }
+        if application == 0, version == 0 {
+            let occupied = try database.statement(
+                "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
+            ) { try database.next($0) }
+            guard !occupied else {
+                throw StorageError.invalidInput(message: "The file is not a SQLiteStore database.")
+            }
+            try database.transaction { try Self.createSchema(database) }
+        } else if application != 1_263_752_241 || version != 1 {
+            throw StorageError.corruptedStore(message: "Unsupported SQLiteStore database schema.")
+        }
+        try database.execute("SELECT sequence, id, identity, payload, initial FROM nodes LIMIT 0")
+        try database.execute("SELECT source, target, cost FROM edges LIMIT 0")
+        if reset { try database.transaction { try database.execute("DELETE FROM nodes") } }
+    }
+
+    /// Create the versioned graph tables and their bounded-read indexes.
+    private static func createSchema(_ database: SQLiteConnection) throws {
+        try database.execute(
+            "CREATE TABLE nodes(sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, "
+                + "identity BLOB NOT NULL, payload BLOB NOT NULL, initial INTEGER NOT NULL DEFAULT 0)"
+        )
+        try database.execute("CREATE INDEX node_identity ON nodes(identity)")
+        try database.execute("CREATE INDEX initial_nodes ON nodes(initial, sequence)")
+        try database.execute(
+            "CREATE TABLE edges(source TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, "
+                + "target TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, cost BLOB NOT NULL, "
+                + "PRIMARY KEY(source, target, cost)) WITHOUT ROWID"
+        )
+        try database.execute("PRAGMA application_id = 1263752241")
+        try database.execute("PRAGMA user_version = 1")
     }
 
     /// Close the database and release its prepared statements. Repeated closure is harmless.
@@ -210,16 +281,6 @@ public actor SQLiteStore: KripkeStructureStore {
         try database.transaction { try database.execute("DELETE FROM nodes") }
     }
 
-    /// Obtain the open connection, rejecting operations after closure.
-    var database: SQLiteConnection {
-        get throws {
-            guard let connection else {
-                throw StorageError.invalidInput(message: "SQLite store is closed.")
-            }
-            return connection
-        }
-    }
-
     /// Stream lookup candidates from the index and confirm exact model equality.
     private func lookup(_ node: Node, database: SQLiteConnection) throws -> UUID? {
         try database.statement("SELECT id, payload FROM nodes WHERE identity = ?", [.blob(self.key(node))]) {
@@ -292,48 +353,5 @@ public actor SQLiteStore: KripkeStructureStore {
         guard try self.contains(id, database: database) else {
             throw StorageError.invalidInput(message: "Node does not exist in storage.")
         }
-    }
-
-    /// Validate ownership and schema version before creating or resetting a database.
-    private static func configure(_ database: SQLiteConnection, reset: Bool) throws {
-        let application = try database.statement("PRAGMA application_id") {
-            _ = try database.next($0)
-            return sqlite3_column_int64($0, 0)
-        }
-        let version = try database.statement("PRAGMA user_version") {
-            _ = try database.next($0)
-            return sqlite3_column_int64($0, 0)
-        }
-        if application == 0, version == 0 {
-            let occupied = try database.statement(
-                "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
-            ) { try database.next($0) }
-            guard !occupied else {
-                throw StorageError.invalidInput(message: "The file is not a SQLiteStore database.")
-            }
-            try database.transaction { try Self.createSchema(database) }
-        } else if application != 1_263_752_241 || version != 1 {
-            throw StorageError.corruptedStore(message: "Unsupported SQLiteStore database schema.")
-        }
-        try database.execute("SELECT sequence, id, identity, payload, initial FROM nodes LIMIT 0")
-        try database.execute("SELECT source, target, cost FROM edges LIMIT 0")
-        if reset { try database.transaction { try database.execute("DELETE FROM nodes") } }
-    }
-
-    /// Create the versioned graph tables and their bounded-read indexes.
-    private static func createSchema(_ database: SQLiteConnection) throws {
-        try database.execute(
-            "CREATE TABLE nodes(sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, "
-                + "identity BLOB NOT NULL, payload BLOB NOT NULL, initial INTEGER NOT NULL DEFAULT 0)"
-        )
-        try database.execute("CREATE INDEX node_identity ON nodes(identity)")
-        try database.execute("CREATE INDEX initial_nodes ON nodes(initial, sequence)")
-        try database.execute(
-            "CREATE TABLE edges(source TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, "
-                + "target TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, cost BLOB NOT NULL, "
-                + "PRIMARY KEY(source, target, cost)) WITHOUT ROWID"
-        )
-        try database.execute("PRAGMA application_id = 1263752241")
-        try database.execute("PRAGMA user_version = 1")
     }
 }
