@@ -45,7 +45,37 @@ Bulk writes are transactional, and edge pages contain complete adjacency lists.
 Disk-backed storage does not retain a whole-graph node cache. Indexed-vector identities use a coarse
 lookup key followed by exact node equality, so workloads dominated by indexed expressions can have slower
 lookups. Passing the store to arrangement construction still materializes the returned `KripkeStructure`
-in memory; GPU exploration also retains its compact traversal data.
+in memory; legacy GPU exploration also retains its compact traversal data.
+
+### Store-to-Store Arrangement Folding
+
+Use `Arrangement.buildKripkeStructure(componentStores:into:engine:)` to fold component stores directly
+into an output store. It returns `Void`, without creating component or combined `KripkeStructure` objects.
+Given an arrangement and component stores keyed by machine instance:
+
+```swift
+import VHDLArrangementStructures
+
+let output = try SQLiteStore(fileURL: URL(fileURLWithPath: "combined.sqlite"))
+try await arrangement.buildKripkeStructure(
+    componentStores: componentStores,
+    into: output,
+    engine: .default
+)
+try await output.writeJSONLines(to: URL(fileURLWithPath: "combined.jsonl"))
+await output.close()
+```
+
+The original `KripkeStructure` arrangement initializers and their in-memory folding algorithm remain
+available and unchanged. The native store path uses component point reads on CPU and streams GPU output
+in complete source batches. Unsupported GPU preparation falls back to store-based CPU folding.
+
+Component stores must stay immutable and must not share physical storage with the output, even through
+different SQLite connections or wrappers. The output requires exclusive access and is reset before
+folding. Errors or cancellation can leave a partial output graph. Pending component UUID tuples and
+visited output UUIDs remain in RAM; GPU exploration also retains packed component tables and visited keys.
+One high-degree source still requires its complete adjacency list in memory. No constant-memory or
+runtime improvement is implied; benchmark the native store path with your workload.
 
 ### Package Dependency
 

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import VHDLArrangementStructures
 import VHDLKripkeStructures
@@ -100,6 +101,216 @@ struct KripkeStructureTests {
             expectSameGraph(stored, actual)
             await store.close()
         }
+    }
+
+    /// Verify native CPU folding never enumerates whole graphs or reads back the output.
+    @Test("Native store folding performs only component point reads and output mutations.")
+    func testStoreOnlyAccessBoundaries() async throws {
+        let pingPong = InMemoryStore()
+        let quickTimer = InMemoryStore()
+        let output = InMemoryStore()
+        try await pingPong.load(structure: .pingPong)
+        try await quickTimer.load(structure: .quickTimer)
+        try await Arrangement.pingPongQuickTimerArrangement.buildKripkeStructure(
+            componentStores: [
+                .pingPong(): StoreOnlyTestStore(backing: pingPong, isInput: true),
+                .quickTimer(): StoreOnlyTestStore(backing: quickTimer, isInput: true),
+            ],
+            into: StoreOnlyTestStore(backing: output, isInput: false),
+            engine: .CPU
+        )
+        expectSameGraph(try await KripkeStructure(store: output, pageSize: 1), .combinedStructure)
+    }
+
+    /// Verify cancellation before construction cannot clear the destination graph.
+    @Test("Cancelled native store folding preserves the destination before starting.")
+    @MainActor
+    func testStoreOnlyCancellation() async throws {
+        let component = InMemoryStore()
+        let output = InMemoryStore()
+        try await component.load(structure: .pingPong)
+        let node = KripkeStructure.pingPong.nodes[0]
+        let id = try await output.addNode(node: node)
+        let task = Task { @MainActor in
+            try await Arrangement.pingPongArrangement.buildKripkeStructure(
+                componentStores: [.pingPong(): component],
+                into: output,
+                engine: .CPU
+            )
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(try await output.id(node: node) == id)
+    }
+
+    /// Verify a stored graph can be materialized a page at a time.
+    @Test("Store-only CPU construction matches the legacy graph and leaves inputs unchanged.")
+    func testStoreOnlyCPUArrangement() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pingPong = InMemoryStore()
+        let quickTimer = try SQLiteStore()
+        try await pingPong.load(structure: .pingPong)
+        try await quickTimer.load(structure: .quickTimer)
+        let fileURL = directory.appendingPathComponent("combined.sqlite")
+        let output = try SQLiteStore(fileURL: fileURL)
+        let arrangement = Arrangement.pingPongQuickTimerArrangement
+        try await arrangement.buildKripkeStructure(
+            componentStores: [.pingPong(): pingPong, .quickTimer(): quickTimer],
+            into: output,
+            engine: .CPU
+        )
+        let actual = try await KripkeStructure(store: output, pageSize: 1)
+        expectSameGraph(actual, .combinedStructure)
+        expectSameGraph(try await KripkeStructure(store: pingPong, pageSize: 1), .pingPong)
+        expectSameGraph(try await KripkeStructure(store: quickTimer, pageSize: 1), .quickTimer)
+        await output.close()
+        let reopened = try SQLiteStore(fileURL: fileURL, reset: false)
+        expectSameGraph(try await KripkeStructure(store: reopened, pageSize: 1), .combinedStructure)
+        await reopened.close()
+        await quickTimer.close()
+    }
+
+    /// Multiple initial states and cyclic duplicate transitions preserve legacy folding results.
+    @Test("Native store folding preserves multiple initials and duplicate cycles.")
+    func testStoreOnlyMultipleInitials() async throws {
+        let original = KripkeStructure.pingPong
+        let graph = KripkeStructure(
+            nodes: original.nodes,
+            edges: original.edges.mapValues { $0 + $0 },
+            initialStates: [original.nodes[0], original.nodes[4]]
+        )
+        let component = InMemoryStore()
+        try await component.load(structure: graph)
+        let output = InMemoryStore()
+        try await Arrangement.pingPongArrangement.buildKripkeStructure(
+            componentStores: [.pingPong(): component],
+            into: output,
+            engine: .CPU
+        )
+        let expected = await KripkeStructure(
+            arrangement: .pingPongArrangement,
+            kripkeStructures: [.pingPong(): graph],
+            engine: .CPU
+        )
+        expectSameGraph(try await KripkeStructure(store: output, pageSize: 1), expected)
+    }
+
+    /// Verify the store-only builder handles empty initials and checks inputs before resetting output.
+    @Test("GPU output writes consecutive complete batches and rejects malformed counts.")
+    func testStoreGPUOutputBatches() async throws {
+        let component = InMemoryStore()
+        let graph = KripkeStructure.pingPong
+        try await component.load(structure: graph)
+        let arrangement = Arrangement.pingPongArrangement
+        let prepared = try #require(
+            try await StoreGPUInput.prepare(
+                arrangement: arrangement,
+                components: [.pingPong(): component]
+            )
+        )
+        let output = try SQLiteStore()
+        let sink = StoreGPUOutput(
+            arrangement: arrangement,
+            components: [.pingPong(): component],
+            input: prepared,
+            output: output
+        )
+        let scoped = Dictionary(
+            uniqueKeysWithValues: graph.nodes.map {
+                (
+                    $0,
+                    Node(node: CombinedNode(nodes: [$0], instances: [.pingPong()]), arrangement: arrangement)
+                )
+            }
+        )
+        for node in graph.nodes {
+            let id = try #require(try await component.id(node: node))
+            let key = try #require(prepared.key(ids: [id]))
+            let edges = graph.edges[node] ?? []
+            let targets = try await component.ids(nodes: edges.map(\.target))
+            let targetKeys = try targets.map { id in
+                let id = try #require(id)
+                return try #require(prepared.key(ids: [id]))
+            }
+            try await sink.write(
+                StoreGPUBatch(sources: [key], counts: [UInt32(edges.count)], targets: targetKeys)
+            )
+        }
+        let initialNodes = graph.initialStates.compactMap { scoped[$0] }
+        let initialIDs = try await output.ids(nodes: initialNodes)
+        try await output.makeInitial(nodes: initialIDs.compactMap { $0 })
+        var expectedEdges: [Node: [Edge]] = [:]
+        for node in graph.nodes {
+            let source = try #require(scoped[node])
+            expectedEdges[source] = try (graph.edges[node] ?? [])
+                .map { edge in
+                    let target = try #require(scoped[edge.target])
+                    return Edge(target: target, cost: edge.cost)
+                }
+        }
+        let expected = KripkeStructure(
+            nodes: Array(scoped.values),
+            edges: expectedEdges,
+            initialStates: Set(initialNodes)
+        )
+        expectSameGraph(try await KripkeStructure(store: output, pageSize: 1), expected)
+        let before = try await output.nodes(after: nil, limit: .max).items.count
+        await #expect(throws: (any Error).self) {
+            try await sink.write(StoreGPUBatch(sources: [], counts: [], targets: [0]))
+        }
+        #expect(try await output.nodes(after: nil, limit: .max).items.count == before)
+        await output.close()
+    }
+
+    /// Verify the store-only builder handles empty initials and checks inputs before resetting output.
+    @Test("GPU store preparation round-trips UUID keys without materializing component graphs.")
+    func testStoreGPUInput() async throws {
+        let component = InMemoryStore()
+        try await component.load(structure: .pingPong)
+        let prepared = try #require(
+            try await StoreGPUInput.prepare(
+                arrangement: .pingPongArrangement,
+                components: [.pingPong(): component]
+            )
+        )
+        #expect(prepared.nodeIDs.count == 1)
+        #expect(prepared.nodeIDs[0].count == KripkeStructure.pingPong.nodes.count)
+        #expect(
+            prepared.edgeTargets.count == KripkeStructure.pingPong.edges.values.reduce(0) { $0 + $1.count }
+        )
+        for id in prepared.nodeIDs[0] {
+            let key = try #require(prepared.key(ids: [id]))
+            #expect(try prepared.ids(key: key) == [id])
+        }
+        #expect(prepared.key(ids: [UUID()]) == nil)
+    }
+
+    /// Verify the store-only builder handles empty initials and checks inputs before resetting output.
+    @Test("Store-only construction handles empty initials and missing component stores.")
+    func testStoreOnlyEmptyAndMissingComponents() async throws {
+        let component = InMemoryStore()
+        let graph = KripkeStructure.pingPong
+        try await component.load(
+            structure: KripkeStructure(nodes: graph.nodes, edges: graph.edges, initialStates: [])
+        )
+        let output = InMemoryStore()
+        let previousID = try await output.addNode(node: graph.nodes[0])
+        await #expect(throws: (any Error).self) {
+            try await Arrangement.pingPongArrangement.buildKripkeStructure(
+                componentStores: [:],
+                into: output,
+                engine: .CPU
+            )
+        }
+        #expect(try await output.id(node: graph.nodes[0]) == previousID)
+        try await Arrangement.pingPongArrangement.buildKripkeStructure(
+            componentStores: [.pingPong(): component],
+            into: output,
+            engine: .CPU
+        )
+        #expect(try await output.nodes(after: nil, limit: 1).items.isEmpty)
     }
 
     /// Verify a stored graph can be materialized a page at a time.

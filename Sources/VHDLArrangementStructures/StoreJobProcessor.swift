@@ -1,0 +1,272 @@
+import Foundation
+import VHDLKripkeStructures
+import VHDLKripkeStructureStorage
+import VHDLMachines
+import VHDLParsing
+
+/// A store-backed traversal independent of the legacy graph-valued job processor.
+actor StoreJobProcessor<Store: KripkeStructureStore> {
+    /// A pending combined state, retaining only component and output identifiers.
+    struct PendingJob: Sendable {
+        /// The output node to expand.
+        let outputID: UUID
+        /// Component IDs in instance order.
+        let componentIDs: [UUID]
+    }
+
+    /// A successor paired with its component identifiers.
+    private struct ComponentTarget: Sendable {
+        /// The scoped target payload used only during expansion.
+        let scoped: ScopedNode
+        /// The component store's identifier.
+        let id: UUID
+    }
+
+    /// The changes from expanding one source.
+    private struct Expansion: Sendable {
+        /// The source output identifier.
+        let source: UUID
+        /// Unique outgoing edges in successor order.
+        let edges: [Edge]
+        /// Component identifiers aligned one-to-one with edges.
+        let successors: [[UUID]]
+    }
+
+    /// The arrangement being composed.
+    let arrangement: Arrangement
+    /// Immutable component graph stores.
+    let components: [LLFSMInstance: any KripkeStructureStore]
+    /// The mutated output graph.
+    let output: Store
+    /// Instances in the same order used by CombinedNode.
+    let instances: [LLFSMInstance]
+    /// Whether a traversal is active.
+    private var running = false
+
+    /// Create a store-only processor without querying or mutating any graph.
+    init(arrangement: Arrangement, components: [LLFSMInstance: any KripkeStructureStore], output: Store) {
+        self.arrangement = arrangement
+        self.components = components
+        self.output = output
+        self.instances = arrangement.allInstances.sorted { $0.name < $1.name }
+    }
+
+    /// Construct the combined graph, returning only after all writes complete.
+    func run(engine: Engine) async throws {
+        guard !self.running else {
+            throw StorageError.invalidInput(message: "The store processor is already running.")
+        }
+        guard !self.instances.isEmpty, self.instances.allSatisfy({ self.components[$0] != nil }) else {
+            throw StorageError.invalidInput(message: "A component store is required for every instance.")
+        }
+        self.running = true
+        defer { self.running = false }
+        try Task.checkCancellation()
+        let factors = try await self.initialFactors()
+        try Task.checkCancellation()
+        try await self.output.reset()
+        var pending: [PendingJob] = []
+        var scheduled: Set<UUID> = []
+        for ids in factors.lazyCartesianProduct {
+            try Task.checkCancellation()
+            let combined = try await Self.combinedNode(
+                ids: ids,
+                instances: self.instances,
+                components: self.components
+            )
+            let id = try await self.output.addNode(node: Node(node: combined, arrangement: self.arrangement))
+            try await self.output.makeInitial(node: id)
+            if scheduled.insert(id).inserted {
+                pending.append(PendingJob(outputID: id, componentIDs: ids))
+            }
+        }
+        #if canImport(Metal)
+        if engine != .CPU, try await self.expandGPU(pending: pending) { return }
+        #endif
+        try await self.expandCPU(pending: pending, scheduled: scheduled)
+    }
+
+    /// Page and filter component initial states, retaining only accepted UUIDs.
+    private func initialFactors() async throws -> [[UUID]] {
+        var factors: [[UUID]] = []
+        for instance in self.instances {
+            guard let store = self.components[instance],
+                let mapping = self.arrangement.reverseExternalMappings[instance.name]
+            else {
+                throw StorageError.invalidInput(message: "Component mapping is missing for \(instance.name).")
+            }
+            var ids: [UUID] = []
+            var cursor: StoreCursor?
+            repeat {
+                try Task.checkCancellation()
+                let page = try await store.initialNodes(after: cursor, limit: 1024)
+                let reachable = try page.items.filter { node in
+                    try node.properties.allSatisfy { property in
+                        guard let name = mapping[property.key],
+                            self.arrangement.globalVariables.contains(name)
+                        else {
+                            return true
+                        }
+                        guard let value = self.arrangement.startState[name] else {
+                            throw StorageError.invalidInput(message: "An initial global value is missing.")
+                        }
+                        return property.value == value
+                    }
+                }
+                for id in try await store.ids(nodes: reachable) {
+                    guard let id else {
+                        throw StorageError.corruptedStore(
+                            message: "An initial component node has no identifier."
+                        )
+                    }
+                    ids.append(id)
+                }
+                cursor = page.nextCursor
+            } while cursor != nil
+            factors.append(ids)
+        }
+        return factors
+    }
+
+    /// Expand a bounded number of jobs concurrently, scheduling each output UUID once.
+    private func expandCPU(pending initial: [PendingJob], scheduled initialScheduled: Set<UUID>) async throws
+    {
+        var pending = initial
+        var scheduled = initialScheduled
+        let workerCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        let instances = self.instances
+        let components = self.components
+        let arrangement = self.arrangement
+        var inFlight = 0
+        try await withThrowingTaskGroup(of: Expansion.self) { group in
+            while !pending.isEmpty || inFlight > 0 {
+                try Task.checkCancellation()
+                while inFlight < workerCount, let job = pending.popLast() {
+                    inFlight += 1
+                    group.addTask {
+                        try await Self.expand(
+                            job,
+                            instances: instances,
+                            components: components,
+                            arrangement: arrangement
+                        )
+                    }
+                }
+                guard let expansion = try await group.next() else { break }
+                inFlight -= 1
+                try Task.checkCancellation()
+                let ids = try await self.output.addEdges(node: expansion.source, edges: expansion.edges)
+                guard ids.count == expansion.successors.count else {
+                    throw StorageError.corruptedStore(
+                        message: "The store returned an incorrect target ID count."
+                    )
+                }
+                for (id, componentIDs) in zip(ids, expansion.successors) where scheduled.insert(id).inserted {
+                    pending.append(PendingJob(outputID: id, componentIDs: componentIDs))
+                }
+            }
+        }
+    }
+
+    /// Resolve only the component payloads needed for one combined state.
+    static func combinedNode(
+        ids: [UUID],
+        instances: [LLFSMInstance],
+        components: [LLFSMInstance: any KripkeStructureStore]
+    ) async throws -> CombinedNode {
+        guard ids.count == instances.count else {
+            throw StorageError.invalidInput(message: "Component ID count does not match the arrangement.")
+        }
+        var nodes: [Node] = []
+        for (instance, id) in zip(instances, ids) {
+            guard let store = components[instance] else {
+                throw StorageError.invalidInput(message: "A component store is missing.")
+            }
+            let values = try await store.nodes(ids: [id])
+            guard values.count == 1 else {
+                throw StorageError.corruptedStore(
+                    message: "The component store returned an incorrect node count."
+                )
+            }
+            nodes.append(values[0])
+        }
+        return CombinedNode(nodes: nodes, instances: instances)
+    }
+
+    /// Read point adjacency lists and preserve the legacy global-filtering and cost rules.
+    private static func expand(
+        _ job: PendingJob,
+        instances: [LLFSMInstance],
+        components: [LLFSMInstance: any KripkeStructureStore],
+        arrangement: Arrangement
+    ) async throws -> Expansion {
+        let combined = try await Self.combinedNode(
+            ids: job.componentIDs,
+            instances: instances,
+            components: components
+        )
+        let globals = Job(node: combined, arrangement: arrangement).globalProperties
+        var factors: [[ComponentTarget]] = []
+        var cost: Cost?
+        for index in instances.indices {
+            guard let store = components[instances[index]] else {
+                throw StorageError.invalidInput(message: "A component store is missing.")
+            }
+            let edges = try await store.edges(node: job.componentIDs[index])
+            guard let first = edges.first, edges.allSatisfy({ $0.cost == first.cost }) else {
+                throw StorageError.invalidInput(
+                    message: "Component edges are empty or have inconsistent costs."
+                )
+            }
+            if index == 0 { cost = first.cost }
+            let accepted = edges.filter {
+                $0.hasSameGlobals(
+                    instance: instances[index],
+                    previousState: combined.nodes[index].properties,
+                    globals: globals,
+                    arrangement: arrangement
+                )
+            }
+            let ids = try await store.ids(nodes: accepted.map(\.target))
+            guard ids.count == accepted.count else {
+                throw StorageError.corruptedStore(
+                    message: "The component store returned an incorrect ID count."
+                )
+            }
+            factors.append(
+                try zip(accepted, ids)
+                    .map { edge, id in
+                        guard let id else {
+                            throw StorageError.corruptedStore(
+                                message: "An edge target is missing from its component store."
+                            )
+                        }
+                        return ComponentTarget(
+                            scoped: ScopedNode(instance: instances[index], node: edge.target),
+                            id: id
+                        )
+                    }
+            )
+        }
+        guard let cost else { throw StorageError.invalidInput(message: "The arrangement has no components.") }
+        var edges: [Edge] = []
+        var successors: [[UUID]] = []
+        var seen: Set<Edge> = []
+        for combination in factors.lazyCartesianProduct {
+            try Task.checkCancellation()
+            let target = Node(
+                node: CombinedNode(scopedNodes: combination.map(\.scoped)),
+                arrangement: arrangement
+            )
+            let edge = Edge(target: target, cost: cost)
+            if seen.insert(edge).inserted {
+                edges.append(edge)
+                successors.append(combination.map(\.id))
+            }
+        }
+        guard !edges.isEmpty else {
+            throw StorageError.invalidInput(message: "A combined source has no valid successor.")
+        }
+        return Expansion(source: job.outputID, edges: edges, successors: successors)
+    }
+}

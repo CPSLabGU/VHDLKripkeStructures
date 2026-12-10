@@ -2,6 +2,7 @@
 import Foundation
 import Metal
 import VHDLKripkeStructures
+import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
 
@@ -898,6 +899,210 @@ final class GPUFrontierExpander {
         }
     }
 
+    /// A bounded set of complete source lists expressed as packed keys.
+    typealias StoreBatch = StoreGPUBatch
+
+    /// Create GPU resources from compact store-prepared tables without retaining Node arrays.
+    convenience init?(storeInput input: StoreGPUInput) {
+        self.init(preparedStoreInput: input)
+    }
+
+    /// Initialize the shared kernels and buffers for store-only exploration.
+    private init?(preparedStoreInput input: StoreGPUInput) {
+        guard !input.instances.isEmpty, input.maxEdges <= Self.scratchElements / input.instances.count,
+            let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+            let library = try? device.makeLibrary(source: Self.source, options: nil)
+        else { return nil }
+        func pipeline(_ name: String) -> MTLComputePipelineState? {
+            guard let function = library.makeFunction(name: name) else { return nil }
+            return try? device.makeComputePipelineState(function: function)
+        }
+        func buffer<Element>(_ values: [Element]) -> MTLBuffer? {
+            if values.isEmpty {
+                return device.makeBuffer(length: MemoryLayout<Element>.stride, options: .storageModeShared)
+            }
+            return values.withUnsafeBytes { bytes in
+                guard let address = bytes.baseAddress else { return nil }
+                return device.makeBuffer(bytes: address, length: bytes.count, options: .storageModeShared)
+            }
+        }
+        func empty(_ length: Int) -> MTLBuffer? {
+            device.makeBuffer(length: max(4, length), options: .storageModeShared)
+        }
+        let nodeCapacity = 1 << 16
+        let tableCapacity = 1 << 18
+        guard let countPipeline = pipeline("countSuccessors"),
+            let generatePipeline = pipeline("generateCandidates"),
+            let claimPipeline = pipeline("dedupClaim"), let commitPipeline = pipeline("dedupCommit"),
+            let rehashClaimPipeline = pipeline("rehashClaim"),
+            let rehashCommitPipeline = pipeline("rehashCommit"),
+            let shiftsBuffer = buffer(input.shifts), let masksBuffer = buffer(input.masks),
+            let nodeBaseBuffer = buffer(input.nodeBase), let nodeEdgeStart = buffer(input.edgeStarts),
+            let nodeEdgeCount = buffer(input.edgeCounts), let edgeTarget = buffer(input.edgeTargets),
+            let edgeStatic = buffer(input.edgeStatic), let edgeConStart = buffer(input.constraintStarts),
+            let edgeConCount = buffer(input.constraintCounts),
+            let conGlobal = buffer(input.constraintGlobals),
+            let conValue = buffer(input.constraintValues), let contribKind = buffer(input.contributionKinds),
+            let contribValue = buffer(input.contributionValues), let nodeKeys = empty(nodeCapacity * 8),
+            let tableId = empty(tableCapacity * 4), let tableKey = empty(tableCapacity * 8),
+            let claim = empty(tableCapacity * 4), let counter = empty(4), let pending = empty(4),
+            let errors = empty(4),
+            let candKey = empty(Self.candidateCapacity * 8), let candDst = empty(Self.candidateCapacity * 4),
+            let candProbe = empty(Self.candidateCapacity * 4)
+        else { return nil }
+        self.device = device
+        self.queue = queue
+        self.countPipeline = countPipeline
+        self.generatePipeline = generatePipeline
+        self.claimPipeline = claimPipeline
+        self.commitPipeline = commitPipeline
+        self.rehashClaimPipeline = rehashClaimPipeline
+        self.rehashCommitPipeline = rehashCommitPipeline
+        self.instances = input.instances
+        self.instanceNodes = []
+        self.shifts = input.shifts
+        self.masks = input.masks
+        self.leadCosts = input.leadCosts
+        self.maxEdges = input.maxEdges
+        self.config = SIMD4<UInt32>(
+            UInt32(input.instances.count),
+            UInt32(input.globalCount),
+            UInt32(input.maxEdges),
+            0
+        )
+        self.shiftsBuffer = shiftsBuffer
+        self.masksBuffer = masksBuffer
+        self.nodeBaseBuffer = nodeBaseBuffer
+        self.nodeEdgeStart = nodeEdgeStart
+        self.nodeEdgeCount = nodeEdgeCount
+        self.edgeTarget = edgeTarget
+        self.edgeStatic = edgeStatic
+        self.edgeConStart = edgeConStart
+        self.edgeConCount = edgeConCount
+        self.conGlobal = conGlobal
+        self.conValue = conValue
+        self.contribKind = contribKind
+        self.contribValue = contribValue
+        self.nodeKeys = nodeKeys
+        self.nodeCapacity = nodeCapacity
+        self.tableId = tableId
+        self.tableKey = tableKey
+        self.claim = claim
+        self.tableCapacity = tableCapacity
+        self.counter = counter
+        self.pending = pending
+        self.errors = errors
+        self.candKey = candKey
+        self.candDst = candDst
+        self.candProbe = candProbe
+    }
+
+    /// Explore and await each copied batch before GPU buffers can be reused.
+    func exploreStreaming(
+        initialKeys: [UInt64],
+        isolation: isolated (any Actor)? = #isolation,
+        sink: (StoreBatch) async throws -> Void
+    ) async throws {
+        self.counter.contents().storeBytes(of: 0, as: UInt32.self)
+        memset(self.tableId.contents(), 0xFF, self.tableCapacity * 4)
+        memset(self.claim.contents(), 0xFF, self.tableCapacity * 4)
+        var offset = 0
+        while offset < initialKeys.count {
+            try Task.checkCancellation()
+            let count = min(Self.candidateCapacity, initialKeys.count - offset)
+            self.ensureCapacity(additional: count)
+            let keys = self.candKey.contents().bindMemory(to: UInt64.self, capacity: count)
+            let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: count)
+            let probe = self.candProbe.contents().bindMemory(to: UInt32.self, capacity: count)
+            for index in 0..<count {
+                keys[index] = initialKeys[offset + index]
+                dst[index] = .max
+                probe[index] = 0
+            }
+            self.deduplicate(count: count)
+            offset += count
+        }
+        let instanceCount = self.instances.count
+        let chunkLimit = max(1, min(128, Self.scratchElements / (instanceCount * self.maxEdges)))
+        let scratch = self.makeBuffer(length: chunkLimit * instanceCount * self.maxEdges * 4)
+        let counts = self.makeBuffer(length: chunkLimit * instanceCount * 4)
+        let totals = self.makeBuffer(length: chunkLimit * 4)
+        let offsets = self.makeBuffer(length: (chunkLimit + 1) * 4)
+        var config = self.config
+        var processed = 0
+        while processed < self.nodeCount {
+            try Task.checkCancellation()
+            let chunk = min(chunkLimit, self.nodeCount - processed)
+            self.errors.contents().storeBytes(of: 0, as: UInt32.self)
+            var chunkParams = SIMD2<UInt32>(UInt32(processed), UInt32(chunk))
+            self.run { encoder in
+                encoder.setComputePipelineState(self.countPipeline)
+                encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+                encoder.setBytes(&chunkParams, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 1)
+                let buffers: [MTLBuffer] = [
+                    self.shiftsBuffer, self.masksBuffer, self.nodeBaseBuffer, self.nodeEdgeStart,
+                    self.nodeEdgeCount,
+                    self.edgeTarget, self.edgeStatic, self.edgeConStart, self.edgeConCount, self.conGlobal,
+                    self.conValue, self.contribKind, self.contribValue, self.nodeKeys, scratch, counts,
+                    totals, self.errors,
+                ]
+                for (index, buffer) in buffers.enumerated() {
+                    encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                }
+                self.dispatch(encoder, self.countPipeline, chunk)
+            }
+            guard self.errors.contents().load(as: UInt32.self) == 0 else {
+                throw StorageError.invalidInput(
+                    message: "GPU detected invalid component edges or conflicting globals."
+                )
+            }
+            let total = totals.contents().bindMemory(to: UInt32.self, capacity: chunk)
+            let offsetPointer = offsets.contents().bindMemory(to: UInt32.self, capacity: chunk + 1)
+            var start = 0
+            while start < chunk {
+                try Task.checkCancellation()
+                var end = start
+                var cumulative = 0
+                offsetPointer[0] = 0
+                while end < chunk, cumulative + Int(total[end]) <= Self.candidateCapacity,
+                    end == start || cumulative + Int(total[end]) <= 8192
+                {
+                    cumulative += Int(total[end])
+                    offsetPointer[end - start + 1] = UInt32(cumulative)
+                    end += 1
+                }
+                guard end > start else {
+                    throw StorageError.invalidInput(message: "A source exceeds the GPU successor capacity.")
+                }
+                self.ensureCapacity(additional: cumulative)
+                var params = SIMD4<UInt32>(UInt32(start), UInt32(end - start), UInt32(cumulative), 0)
+                self.run { encoder in
+                    encoder.setComputePipelineState(self.generatePipeline)
+                    encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+                    encoder.setBytes(&params, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 1)
+                    let buffers: [MTLBuffer] = [
+                        self.shiftsBuffer, counts, scratch, offsets, self.candKey, self.candDst,
+                        self.candProbe,
+                    ]
+                    for (index, buffer) in buffers.enumerated() {
+                        encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                    }
+                    self.dispatch(encoder, self.generatePipeline, cumulative)
+                }
+                self.deduplicate(count: cumulative)
+                let keys = self.nodeKeys.contents().bindMemory(to: UInt64.self, capacity: self.nodeCount)
+                let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: cumulative)
+                let batch = StoreBatch(
+                    sources: Array(UnsafeBufferPointer(start: keys + processed + start, count: end - start)),
+                    counts: Array(UnsafeBufferPointer(start: total + start, count: end - start)),
+                    targets: (0..<cumulative).map { keys[Int(dst[$0])] }
+                )
+                try await sink(batch)
+                start = end
+            }
+            processed += chunk
+        }
+    }
 }
 #endif
 // swiftlint:enable file_length type_body_length function_body_length

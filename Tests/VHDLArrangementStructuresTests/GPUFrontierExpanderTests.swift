@@ -2,12 +2,97 @@
 import Testing
 @testable import VHDLArrangementStructures
 import VHDLKripkeStructures
+import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
 
 /// Test suite for `GPUFrontierExpander`.
 @Suite
 struct GPUFrontierExpanderTests {
+
+    /// The store-backed expander writes bounded batches without collecting a complete exploration.
+    @Test("GPU store exploration streams multiple batches into the output.")
+    @MainActor
+    func testStoreStreaming() async throws {
+        let arrangement = Arrangement.pingPongArrangement
+        let component = InMemoryStore()
+        try await component.load(structure: .pingPongSingle)
+        var input = try #require(
+            try await StoreGPUInput.prepare(
+                arrangement: arrangement,
+                components: [.pingPong(): component]
+            )
+        )
+        let expander = try #require(GPUFrontierExpander(storeInput: input))
+        #expect(expander.instanceNodes.isEmpty)
+        input.releaseShaderTables()
+        #expect(input.edgeTargets.isEmpty)
+        let output = try SQLiteStore()
+        let initial = try await component.initialNodes(after: nil, limit: .max).items
+        let ids = try await component.ids(nodes: initial)
+        let keys = try ids.map { id in
+            let id = try #require(id)
+            return try #require(input.key(ids: [id]))
+        }
+        let sink = StoreGPUOutput(
+            arrangement: arrangement,
+            components: [.pingPong(): component],
+            input: input,
+            output: output
+        )
+        var batches = 0
+        try await expander.exploreStreaming(initialKeys: keys, isolation: MainActor.shared) { batch in
+            batches += 1
+            #expect(batch.sources.count <= 128)
+            #expect(batch.targets.count <= 8192)
+            try await sink.write(batch)
+        }
+        #expect(batches > 1)
+        for node in initial {
+            let combined = Node(
+                node: CombinedNode(nodes: [node], instances: [.pingPong()]),
+                arrangement: arrangement
+            )
+            let id = try #require(try await output.id(node: combined))
+            try await output.makeInitial(node: id)
+        }
+        let expected = await KripkeStructure(
+            arrangement: arrangement,
+            kripkeStructures: [.pingPong(): .pingPongSingle],
+            engine: .GPU
+        )
+        let actual = try await KripkeStructure(store: output, pageSize: 1)
+        #expect(Set(actual.nodes) == Set(expected.nodes))
+        #expect(actual.initialStates == expected.initialStates)
+        for node in expected.nodes {
+            #expect(Set(actual.edges[node] ?? []) == Set(expected.edges[node] ?? []))
+        }
+        await output.close()
+    }
+
+    /// GPU and CPU store-only construction preserve the established multi-machine graph.
+    @Test("GPU store-only construction matches CPU and legacy folding.")
+    func testStoreOnlyGPUParity() async throws {
+        let pingPong = InMemoryStore()
+        let quickTimer = try SQLiteStore()
+        try await pingPong.load(structure: .pingPong)
+        try await quickTimer.load(structure: .quickTimer)
+        let output = try SQLiteStore()
+        try await Arrangement.pingPongQuickTimerArrangement.buildKripkeStructure(
+            componentStores: [.pingPong(): pingPong, .quickTimer(): quickTimer],
+            into: output,
+            engine: .GPU
+        )
+        let actual = try await KripkeStructure(store: output, pageSize: 1)
+        let expected = KripkeStructure.combinedStructure
+        #expect(Set(actual.nodes) == Set(expected.nodes))
+        #expect(actual.initialStates == expected.initialStates)
+        for node in expected.nodes {
+            #expect(Set(actual.edges[node] ?? []) == Set(expected.edges[node] ?? []))
+        }
+        await output.close()
+        await quickTimer.close()
+    }
 
     /// Packed keys preserve each machine's local node id.
     @Test("Packed keys round-trip combined machine nodes.")
