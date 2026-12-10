@@ -1146,101 +1146,119 @@ final class GPUFrontierExpander {
         }
         var config = self.config
         var processed = 0
-        while processed < self.nodeCount {
-            try Task.checkCancellation()
-            let chunk = min(chunkLimit, self.nodeCount - processed)
-            if chunk > chunkCapacity {
-                if self.device.currentAllocatedSize >= workingLimit { try await flush(isolation: isolation) }
-                chunkCapacity = min(chunkLimit, max(chunk, chunkCapacity * 2))
-                scratch = self.makeBuffer(length: chunkCapacity * instanceCount * self.maxEdges * 4)
-                counts = self.makeBuffer(length: chunkCapacity * instanceCount * 4)
-                totals = self.makeBuffer(length: chunkCapacity * 4)
-                offsets = self.makeBuffer(length: (chunkCapacity + 1) * 4)
-            }
-            self.errors.contents().storeBytes(of: 0, as: UInt32.self)
-            var chunkParams = SIMD2<UInt32>(UInt32(processed), UInt32(chunk))
-            self.run { encoder in
-                encoder.setComputePipelineState(self.countPipeline)
-                encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
-                encoder.setBytes(&chunkParams, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 1)
-                let buffers: [MTLBuffer] = [
-                    self.shiftsBuffer, self.masksBuffer, self.nodeBaseBuffer, self.nodeEdgeStart,
-                    self.nodeEdgeCount,
-                    self.edgeTarget, self.edgeStatic, self.edgeConStart, self.edgeConCount, self.conGlobal,
-                    self.conValue, self.contribKind, self.contribValue, self.nodeKeys, scratch, counts,
-                    totals, self.errors,
-                ]
-                for (index, buffer) in buffers.enumerated() {
-                    encoder.setBuffer(buffer, offset: 0, index: index + 2)
-                }
-                self.dispatch(encoder, self.countPipeline, chunk)
-            }
-            guard self.errors.contents().load(as: UInt32.self) == 0 else {
-                throw StorageError.invalidInput(
-                    message: "GPU detected invalid component edges or conflicting globals."
-                )
-            }
-            let total = totals.contents().bindMemory(to: UInt32.self, capacity: chunk)
-            let offsetPointer = offsets.contents().bindMemory(to: UInt32.self, capacity: chunk + 1)
-            var start = 0
-            while start < chunk {
+        let clock = ContinuousClock()
+        // swiftlint:disable:next closure_body_length
+        let exploreTime = try await clock.measure {
+            while processed < self.nodeCount {
                 try Task.checkCancellation()
-                var end = start
-                var cumulative = 0
-                offsetPointer[0] = 0
-                while end < chunk, cumulative + Int(total[end]) <= Self.candidateCapacity {
-                    cumulative += Int(total[end])
-                    offsetPointer[end - start + 1] = UInt32(cumulative)
-                    end += 1
+                let chunk = min(chunkLimit, self.nodeCount - processed)
+                if chunk > chunkCapacity {
+                    if self.device.currentAllocatedSize >= workingLimit {
+                        try await flush(isolation: isolation)
+                    }
+                    chunkCapacity = min(chunkLimit, max(chunk, chunkCapacity * 2))
+                    scratch = self.makeBuffer(length: chunkCapacity * instanceCount * self.maxEdges * 4)
+                    counts = self.makeBuffer(length: chunkCapacity * instanceCount * 4)
+                    totals = self.makeBuffer(length: chunkCapacity * 4)
+                    offsets = self.makeBuffer(length: (chunkCapacity + 1) * 4)
                 }
-                guard end > start else {
-                    throw StorageError.invalidInput(message: "A source exceeds the GPU successor capacity.")
-                }
-                if self.device.currentAllocatedSize >= workingLimit { try await flush(isolation: isolation) }
-                self.ensureCapacity(additional: cumulative)
-                var params = SIMD4<UInt32>(UInt32(start), UInt32(end - start), UInt32(cumulative), 0)
+                self.errors.contents().storeBytes(of: 0, as: UInt32.self)
+                var chunkParams = SIMD2<UInt32>(UInt32(processed), UInt32(chunk))
                 self.run { encoder in
-                    encoder.setComputePipelineState(self.generatePipeline)
+                    encoder.setComputePipelineState(self.countPipeline)
                     encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
-                    encoder.setBytes(&params, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 1)
+                    encoder.setBytes(&chunkParams, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 1)
                     let buffers: [MTLBuffer] = [
-                        self.shiftsBuffer, counts, scratch, offsets, self.candKey, self.candDst,
-                        self.candProbe,
+                        self.shiftsBuffer, self.masksBuffer, self.nodeBaseBuffer, self.nodeEdgeStart,
+                        self.nodeEdgeCount,
+                        self.edgeTarget, self.edgeStatic, self.edgeConStart, self.edgeConCount,
+                        self.conGlobal,
+                        self.conValue, self.contribKind, self.contribValue, self.nodeKeys, scratch, counts,
+                        totals, self.errors,
                     ]
                     for (index, buffer) in buffers.enumerated() {
                         encoder.setBuffer(buffer, offset: 0, index: index + 2)
                     }
-                    self.dispatch(encoder, self.generatePipeline, cumulative)
+                    self.dispatch(encoder, self.countPipeline, chunk)
                 }
-                self.deduplicate(count: cumulative)
-                let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: cumulative)
-                explored = processed + end
-                if !reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative) {
-                    try await flush(isolation: isolation)
-                }
-                if reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative),
-                    let cachedCounts, let cachedTargets
-                {
-                    if cachedSources == 0 { firstCachedSource = processed + start }
-                    memcpy(cachedCounts.contents() + cachedSources * 4, total + start, (end - start) * 4)
-                    memcpy(cachedTargets.contents() + cachedEdges * 4, dst, cumulative * 4)
-                    cachedSources += end - start
-                    cachedEdges += cumulative
-                } else {
-                    try await dump(
-                        firstSource: processed + start,
-                        sourceCount: end - start,
-                        countPointer: total + start,
-                        targetPointer: dst,
-                        isolation: isolation
+                guard self.errors.contents().load(as: UInt32.self) == 0 else {
+                    throw StorageError.invalidInput(
+                        message: "GPU detected invalid component edges or conflicting globals."
                     )
                 }
-                await progress(self.nodeCount - explored, explored)
-                start = end
+                let total = totals.contents().bindMemory(to: UInt32.self, capacity: chunk)
+                let offsetPointer = offsets.contents().bindMemory(to: UInt32.self, capacity: chunk + 1)
+                var start = 0
+                while start < chunk {
+                    try Task.checkCancellation()
+                    var end = start
+                    var cumulative = 0
+                    offsetPointer[0] = 0
+                    while end < chunk, cumulative + Int(total[end]) <= Self.candidateCapacity {
+                        cumulative += Int(total[end])
+                        offsetPointer[end - start + 1] = UInt32(cumulative)
+                        end += 1
+                    }
+                    guard end > start else {
+                        throw StorageError.invalidInput(
+                            message: "A source exceeds the GPU successor capacity."
+                        )
+                    }
+                    if self.device.currentAllocatedSize >= workingLimit {
+                        try await flush(isolation: isolation)
+                    }
+                    self.ensureCapacity(additional: cumulative)
+                    var params = SIMD4<UInt32>(UInt32(start), UInt32(end - start), UInt32(cumulative), 0)
+                    self.run { encoder in
+                        encoder.setComputePipelineState(self.generatePipeline)
+                        encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+                        encoder.setBytes(&params, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 1)
+                        let buffers: [MTLBuffer] = [
+                            self.shiftsBuffer, counts, scratch, offsets, self.candKey, self.candDst,
+                            self.candProbe,
+                        ]
+                        for (index, buffer) in buffers.enumerated() {
+                            encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                        }
+                        self.dispatch(encoder, self.generatePipeline, cumulative)
+                    }
+                    self.deduplicate(count: cumulative)
+                    let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: cumulative)
+                    explored = processed + end
+                    if !reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative) {
+                        try await flush(isolation: isolation)
+                    }
+                    if reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative),
+                        let cachedCounts, let cachedTargets
+                    {
+                        if cachedSources == 0 { firstCachedSource = processed + start }
+                        memcpy(cachedCounts.contents() + cachedSources * 4, total + start, (end - start) * 4)
+                        memcpy(cachedTargets.contents() + cachedEdges * 4, dst, cumulative * 4)
+                        cachedSources += end - start
+                        cachedEdges += cumulative
+                    } else {
+                        try await dump(
+                            firstSource: processed + start,
+                            sourceCount: end - start,
+                            countPointer: total + start,
+                            targetPointer: dst,
+                            isolation: isolation
+                        )
+                    }
+                    await progress(self.nodeCount - explored, explored)
+                    start = end
+                }
+                processed += chunk
             }
-            processed += chunk
         }
-        try await flush(isolation: isolation)
+        print(
+            "Completely explored Kripke structures in \(exploreTime) seconds.\n"
+                + "Flushing buffers. This may take some time."
+        )
+        let elapsedTime = try await clock.measure {
+            try await flush(isolation: isolation)
+        }
+        print("Finished flushing buffers in \(elapsedTime) seconds.")
     }
 }
 #endif
