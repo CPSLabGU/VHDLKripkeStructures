@@ -9,6 +9,30 @@ struct StoreOnlyTestStore: KripkeStructureStore {
     /// Whether this wrapper represents an immutable component input.
     let isInput: Bool
 
+    /// Forward component node counts.
+    var nodeCount: Int {
+        get async throws {
+            try self.read()
+            return try await self.backing.nodeCount
+        }
+    }
+
+    /// Forward component edge counts.
+    var edgeCount: Int {
+        get async throws {
+            try self.read()
+            return try await self.backing.edgeCount
+        }
+    }
+
+    /// Forward component initial-node counts.
+    var initialNodeCount: Int {
+        get async throws {
+            try self.read()
+            return try await self.backing.initialNodeCount
+        }
+    }
+
     /// Verify the operation is a point read from a component.
     private func read() throws {
         guard self.isInput else {

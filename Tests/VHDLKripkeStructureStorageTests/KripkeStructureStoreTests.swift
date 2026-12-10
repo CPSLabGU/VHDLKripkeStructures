@@ -51,6 +51,40 @@ struct KripkeStructureStoreTests {
         )
     }
 
+    @Test("Counts reflect distinct stored nodes, edges, and initial nodes.", arguments: StoreBackend.allCases)
+    fileprivate func testCounts(backend: StoreBackend) async throws {
+        let store = try await backend.makeStore()
+        #expect(try await store.nodeCount == 0)
+        #expect(try await store.edgeCount == 0)
+        #expect(try await store.initialNodeCount == 0)
+
+        let source = try makeNode(1)
+        let target = try makeNode(2)
+        let sourceID = try await store.addNode(node: source)
+        #expect(try await store.addNode(node: source) == sourceID)
+        #expect(try await store.nodeCount == 1)
+
+        let edge = makeEdge(target: target)
+        let targetIDs = try await store.addEdges(
+            node: sourceID,
+            edges: [edge, edge, makeEdge(target: target, cost: 2)]
+        )
+        #expect(try await store.nodeCount == 2)
+        #expect(try await store.edgeCount == 2)
+        _ = try await store.addEdges(node: sourceID, edges: [edge])
+        _ = try await store.addEdges(node: targetIDs[0], edges: [edge])
+        #expect(try await store.edgeCount == 3)
+
+        try await store.makeInitial(node: sourceID)
+        try await store.makeInitial(nodes: [sourceID, targetIDs[0], targetIDs[0]])
+        #expect(try await store.initialNodeCount == 2)
+
+        try await store.reset()
+        #expect(try await store.nodeCount == 0)
+        #expect(try await store.edgeCount == 0)
+        #expect(try await store.initialNodeCount == 0)
+    }
+
     /// Verify node interning and lookup operations.
     @Test("Equal nodes reuse their ID and can be looked up.", arguments: StoreBackend.allCases)
     fileprivate func testNodeIdentity(backend: StoreBackend) async throws {

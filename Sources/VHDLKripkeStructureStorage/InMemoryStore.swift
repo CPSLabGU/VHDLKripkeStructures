@@ -23,6 +23,27 @@ public actor InMemoryStore: KripkeStructureStore {
     /// The initial nodes.
     @usableFromInline var initialNodes: [UUID] = []
 
+    /// The number of nodes in the store.
+    @inlinable public var nodeCount: Int {
+        get async throws(StorageError) {
+            self.nodes.count
+        }
+    }
+
+    /// The number of edges in the store.
+    @inlinable public var edgeCount: Int {
+        get async throws(StorageError) {
+            self.edges.values.reduce(0) { $0 + $1.count }
+        }
+    }
+
+    /// The number of initial nodes in the store.
+    @inlinable public var initialNodeCount: Int {
+        get async throws(StorageError) {
+            self.initialNodes.count
+        }
+    }
+
     /// Construct an in-memory store.
     @inlinable
     public init() {}

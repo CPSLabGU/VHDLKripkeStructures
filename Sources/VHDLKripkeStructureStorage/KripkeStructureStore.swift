@@ -4,6 +4,15 @@ import VHDLKripkeStructures
 /// A protocol defining the interfance for types defining Kripke structure storage.
 public protocol KripkeStructureStore: Sendable {
 
+    /// The number of nodes in the store.
+    var nodeCount: Int { get async throws }
+
+    /// The number of edges in the store.
+    var edgeCount: Int { get async throws }
+
+    /// The number of initial nodes in the store.
+    var initialNodeCount: Int { get async throws }
+
     /// Add edges to a node.
     ///
     /// Add the given ``edges`` to the specified ``node``. This operation appends to any existing node the

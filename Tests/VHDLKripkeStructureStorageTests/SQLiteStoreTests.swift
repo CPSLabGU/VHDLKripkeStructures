@@ -54,6 +54,9 @@ struct SQLiteStoreTests {
         await store.close()
 
         let reopened = try SQLiteStore(fileURL: file, reset: false)
+        #expect(try await reopened.nodeCount == 2)
+        #expect(try await reopened.edgeCount == 2)
+        #expect(try await reopened.initialNodeCount == 1)
         #expect(try await reopened.id(node: source) == sourceID)
         #expect(try await reopened.ids(nodes: edges.map(\.target)) == targets.map { Optional($0) })
         #expect(try await reopened.isInitial(node: sourceID))
@@ -62,6 +65,9 @@ struct SQLiteStoreTests {
         await reopened.close()
 
         let fresh = try SQLiteStore(fileURL: file)
+        #expect(try await fresh.nodeCount == 0)
+        #expect(try await fresh.edgeCount == 0)
+        #expect(try await fresh.initialNodeCount == 0)
         #expect(try await fresh.nodes(after: nil, limit: 1).items.isEmpty)
         #expect(try await fresh.edges(after: nil, limit: 1).items.isEmpty)
         await fresh.close()
@@ -343,6 +349,9 @@ struct SQLiteStoreTests {
         await store.close()
         await #expect(throws: (any Error).self) { try await store.nodes(after: nil, limit: 1) }
         await #expect(throws: (any Error).self) { try await store.addNode(node: node) }
+        await #expect(throws: (any Error).self) { try await store.nodeCount }
+        await #expect(throws: (any Error).self) { try await store.edgeCount }
+        await #expect(throws: (any Error).self) { try await store.initialNodeCount }
     }
 
     /// Refuse damaged schemas before clearing any surviving graph data.

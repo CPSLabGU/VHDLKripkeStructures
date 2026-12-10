@@ -29,6 +29,31 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
+    /// The number of nodes in the store.
+    public var nodeCount: Int {
+        get throws { try self.count("SELECT COUNT(*) FROM nodes") }
+    }
+
+    /// The number of edges in the store.
+    public var edgeCount: Int {
+        get throws { try self.count("SELECT COUNT(*) FROM edges") }
+    }
+
+    /// The number of initial nodes in the store.
+    public var initialNodeCount: Int {
+        get throws { try self.count("SELECT COUNT(*) FROM nodes WHERE initial = 1") }
+    }
+
+    private func count(_ query: String) throws -> Int {
+        let database = try self.database
+        return try database.statement(query) { statement in
+            guard try database.next(statement) else {
+                throw StorageError.corruptedStore(message: "SQLite count query returned no result.")
+            }
+            return Int(sqlite3_column_int64(statement, 0))
+        }
+    }
+
     /// Open a SQLite store, starting with an empty graph unless requested otherwise.
     ///
     /// A nil URL creates an ephemeral SQLite database in memory. Existing files must be databases
