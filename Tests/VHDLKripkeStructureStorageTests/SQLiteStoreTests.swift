@@ -256,6 +256,34 @@ struct SQLiteStoreTests {
         await store.close()
     }
 
+    /// Verify protocol-typed export uses stored IDs and continues across edges with the same endpoints.
+    @Test("SQLite JSON Lines export pages parallel edges without looking up node values.")
+    func jsonLinesDirectIDs() async throws {
+        let directory = try self.directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databaseURL = directory.appendingPathComponent("parallel.sqlite")
+        let fileURL = directory.appendingPathComponent("parallel.jsonl")
+        let sqlite = try SQLiteStore(fileURL: databaseURL)
+        let store: any KripkeStructureStore = sqlite
+        let source = try self.node(0)
+        let target = try self.node(1)
+        let edges = [self.edge(target), self.edge(target, cost: 2), self.edge(source, cost: 3)]
+        let ids = try await store.addNodesAndEdges(nodes: [source, target], edges: [edges, []])
+        let sourceID = try #require(ids.first)
+        try await store.makeInitial(nodes: ids)
+        do {
+            let connection = try SQLiteConnection(path: databaseURL.path)
+            try connection.execute("UPDATE nodes SET identity = X'00'")
+        }
+        #expect(try await store.id(node: source) == nil)
+        try await store.writeJSONLines(to: fileURL, pageSize: 1)
+        let restored = try await InMemoryStore(contentsOfJSONLines: fileURL)
+        #expect(try await restored.ids(nodes: [source, target]) == ids.map { Optional($0) })
+        #expect(Set(try await restored.edges(node: sourceID)) == Set(edges))
+        #expect(Set(try await restored.initialNodes(after: nil, limit: 2).items) == Set([source, target]))
+        await sqlite.close()
+    }
+
     /// Validate paths, database ownership, incompatible versions, and closed-store errors.
     @Test("SQLite rejects invalid files and operations after closure.")
     func invalidDatabases() async throws {
