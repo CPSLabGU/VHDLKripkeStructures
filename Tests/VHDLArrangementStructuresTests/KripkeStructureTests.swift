@@ -1,10 +1,9 @@
 import Testing
 @testable import VHDLArrangementStructures
 import VHDLKripkeStructures
+import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
-
-/// Suite for kripke structure testing.
 @Suite
 struct KripkeStructureTests {
 
@@ -50,6 +49,66 @@ struct KripkeStructureTests {
             engine: .CPU
         )
         #expect(actual == KripkeStructure.combinedStructure)
+    }
+
+    /// The caller-provided store path produces the same graph as the default in-memory path.
+    @Test("Injected stores preserve arrangement graph results.")
+    func testInjectedStoreArrangement() async throws {
+        let engines: [Engine] = Engine.default == .CPU ? [.CPU] : [.CPU, .default]
+        for engine in engines {
+            let store = InMemoryStore()
+            let actual = try await KripkeStructure(
+                arrangement: .pingPongQuickTimerArrangement,
+                kripkeStructures: [.pingPong(): .pingPong, .quickTimer(): .quickTimer],
+                engine: engine,
+                store: store
+            )
+            #expect(actual == KripkeStructure.combinedStructure)
+            let stored = try await KripkeStructure(store: store)
+            #expect(stored == actual)
+        }
+    }
+
+    /// Verify a stored graph can be materialized a page at a time.
+    @Test("Kripke structures can be loaded from a store.")
+    func testKripkeStructureFromStore() async throws {
+        let store = InMemoryStore()
+        let first = Node(
+            type: .read,
+            currentState: .initial,
+            executeOnEntry: true,
+            nextState: .initial,
+            properties: [:]
+        )
+        let second = Node(
+            type: .write,
+            currentState: .ping,
+            executeOnEntry: true,
+            nextState: .pong,
+            properties: [:]
+        )
+        let edge = Edge(target: second, cost: .read)
+        let ids = try await store.addNodesAndEdges(nodes: [first, second], edges: [[edge], []])
+        try await store.makeInitial(node: ids[0])
+
+        let actual = try await KripkeStructure(store: store, pageSize: 1)
+
+        #expect(Set(actual.nodes) == Set([first, second]))
+        #expect(actual.edges[first] == [edge])
+        #expect(actual.initialStates == [first])
+    }
+
+    /// Verify empty stores materialize to empty structures and invalid page sizes throw.
+    @Test("Empty stores materialize to empty structures.")
+    func testEmptyStoreMaterialization() async throws {
+        let store = InMemoryStore()
+        let structure = try await KripkeStructure(store: store)
+        #expect(structure.nodes.isEmpty)
+        #expect(structure.edges.isEmpty)
+        #expect(structure.initialStates.isEmpty)
+        await #expect(throws: (any Error).self) {
+            try await KripkeStructure(store: store, pageSize: 0)
+        }
     }
 
     /// Check multiple and empty initial-state sets during CPU construction.
@@ -162,7 +221,7 @@ struct KripkeStructureTests {
 
     /// Test duplicate edges do not repeatedly schedule cyclic jobs.
     @Test("Duplicate cyclic edges are removed without repeating jobs.")
-    func testDuplicateCyclicEdges() async {
+    func testDuplicateCyclicEdges() async throws {
         let first = KripkeStructure.pingPong.nodes[0]
         let second = KripkeStructure.pingPong.nodes[2]
         let forward = Edge(target: second, cost: .read)
@@ -172,14 +231,13 @@ struct KripkeStructureTests {
             edges: [first: [forward, forward], second: [backward, backward]],
             initialStates: [first]
         )
-        let processor = JobProcessor()
-        let result = await processor.combineKripkeStructures(
+        let processor = JobProcessor(store: InMemoryStore())
+        let result = try await processor.combineKripkeStructures(
             arrangement: .pingPongArrangement,
             kripkeStructures: [.pingPong(): structure],
             engine: .CPU
         )
-        let processedCount = await processor.allEdges.count
-        #expect(processedCount == 2)
+        #expect(result.edges.count == 2)
         #expect(result.nodes.count == 2)
         #expect(result.edges[first.toPingPongNode] == [forward.toPingPongEdge])
         #expect(result.edges[second.toPingPongNode] == [backward.toPingPongEdge])

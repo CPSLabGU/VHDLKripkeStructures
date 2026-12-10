@@ -1,11 +1,15 @@
 import Foundation
 import VHDLKripkeStructures
+import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
 
 /// A job processor that manages the expansion of jobs and the combination of Kripke structures into a single
 /// graph.
-actor JobProcessor {
+actor JobProcessor<Store: KripkeStructureStore> {
+    /// The graph store used to accumulate generated nodes and transitions.
+    let store: Store
+
     /// The graph changes produced by expanding a job.
     private struct JobExpansion: Sendable {
         /// The node from which the edges originate.
@@ -91,12 +95,6 @@ actor JobProcessor {
     /// An array of jobs to process.
     var jobs: [Job] = []
 
-    /// The combined nodes in the Kripke structure.
-    var nodes: Set<Node> = []
-
-    /// The edges for each combined node in the Kripke structure.
-    var allEdges: [Node: [Edge]] = [:]
-
     /// Whether the job processor is currently running.
     var isRunning: Bool = false {
         willSet {
@@ -106,8 +104,10 @@ actor JobProcessor {
         }
     }
 
-    /// Initialize an empty job processor.
-    init() {}
+    /// Initialize a job processor with its graph store.
+    init(store: Store) {
+        self.store = store
+    }
 
     // swiftlint:disable function_body_length cyclomatic_complexity
 
@@ -120,9 +120,10 @@ actor JobProcessor {
         arrangement: Arrangement,
         kripkeStructures: [LLFSMInstance: KripkeStructure],
         engine: Engine
-    ) async -> KripkeStructure {
+    ) async throws -> KripkeStructure {
         self.isRunning = true
         defer { self.isRunning = false }
+        try await self.store.reset()
         let startState = arrangement.startState
         let globals = arrangement.globalVariables
         print("Finding reachable initial nodes...")
@@ -171,8 +172,8 @@ actor JobProcessor {
         }
         print("...Done! Found \(initialCount) initial nodes.")
         print("Folding Kripke structures together...")
-        self.nodes = initialNodes
-        self.allEdges = [:]
+        let initialNodeIDs = try await self.store.addNodes(nodes: Array(initialNodes))
+        try await self.store.makeInitial(nodes: initialNodeIDs)
         var dispatchedNodes: Set<Node> = []
         var lastProgressUpdate = -Double.infinity
         var jobsProcessed = 0
@@ -208,11 +209,12 @@ actor JobProcessor {
         if engine == .CPU {
             runOnCPU = true
         } else {
-            runOnCPU = await !self.expandOnGPU(
+            let expandedOnGPU = try await self.expandOnGPU(
                 arrangement: arrangement,
                 kripkeStructures: kripkeStructures,
                 progress: reportGPUProgress
             )
+            runOnCPU = !expandedOnGPU
             if runOnCPU {
                 print("Falling back to CPU execution as GPU expansion failed.")
             }
@@ -227,7 +229,7 @@ actor JobProcessor {
         if runOnCPU {
             let workerCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
             // swiftlint:disable:next closure_body_length
-            await withTaskGroup(of: JobExpansion.self) { group in
+            try await withThrowingTaskGroup(of: JobExpansion.self) { group in
                 while !self.jobs.isEmpty || inFlight > 0 {
                     while inFlight < workerCount, let job = self.jobs.popLast() {
                         guard
@@ -248,37 +250,36 @@ actor JobProcessor {
                         }
                         showJobsLeft()
                     }
-                    guard let result = await group.next() else {
+                    guard let result = try await group.next() else {
                         break
                     }
                     guard !result.jobs.isEmpty, !result.edges.isEmpty else {
                         fatalError("Result for source node contains no jobs or edges: \(result.sourceNode)")
                     }
                     inFlight -= 1
-                    self.nodes.insert(result.sourceNode)
+                    _ = try await self.store.addNodes(nodes: result.edges.map(\.target))
+                    let sourceID = try await self.store.addNode(node: result.sourceNode)
+                    try await self.store.addEdges(node: sourceID, edges: result.edges)
                     self.jobs.append(
                         contentsOf: result.jobs.filter {
                             !dispatchedNodes.contains(Node(node: $0.node, arrangement: $0.arrangement))
                         }
                     )
-                    guard self.allEdges[result.sourceNode] == nil else {
-                        fatalError("Edges for source node \(result.sourceNode) already exist")
-                    }
-                    self.allEdges[result.sourceNode] = result.edges
                 }
             }
         }
         showJobsLeft(force: true)
         FileHandle.standardOutput.write(Data("\n".utf8))
         print("...Done!")
-        let edgeCount = self.allEdges.values.reduce(0) { $0 + $1.count }
+        let structure = try await KripkeStructure(store: self.store)
+        let edgeCount = structure.edges.values.reduce(0) { $0 + $1.count }
         let totalNodeCount = kripkeStructures.reduce(0) { $0 + $1.value.nodes.count }
-        let reduction = (Double(self.nodes.count) / Double(totalNodeCount) * 100.0 - 100.0)
+        let reduction = (Double(structure.nodes.count) / Double(totalNodeCount) * 100.0 - 100.0)
         let nodeReduction = abs(reduction).formatted(.number.precision(.fractionLength(2)))
         let nodeIncreased = reduction < 0 ? "Decreased" : "Increased"
         let nodeReductionPrint = reduction < 0 ? "reduction" : "increase"
         print(
-            "\(nodeIncreased) total nodes from \(totalNodeCount) to \(self.nodes.count) combined nodes "
+            "\(nodeIncreased) total nodes from \(totalNodeCount) to \(structure.nodes.count) combined nodes "
                 + "(\(nodeReduction)% \(nodeReductionPrint))."
         )
         let totalEdgeCount = kripkeStructures.reduce(0) {
@@ -292,12 +293,8 @@ actor JobProcessor {
             "\(edgeIncreased) total edges from \(totalEdgeCount) to \(edgeCount) combined edges "
                 + "(\(edgeReduction)% \(edgeReductionPrint))."
         )
-        print("Cyclomatic complexity: \(edgeCount - self.nodes.count + 2)")
-        return KripkeStructure(
-            nodes: Array(self.nodes),
-            edges: self.allEdges,
-            initialStates: initialNodes
-        )
+        print("Cyclomatic complexity: \(edgeCount - structure.nodes.count + 2)")
+        return structure
     }
 
     // swiftlint:enable function_body_length cyclomatic_complexity
