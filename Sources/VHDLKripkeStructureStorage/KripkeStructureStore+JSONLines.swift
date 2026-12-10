@@ -1,0 +1,182 @@
+import Foundation
+import VHDLKripkeStructures
+
+/// JSON Lines record describing the exported graph format.
+private struct KripkeStructureHeader: Encodable {
+    let type = "header"
+    let format = "KripkeStructureJSONLines"
+    let version = 1
+}
+
+/// JSON Lines record containing one graph node.
+private struct KripkeStructureNodeRecord: Encodable {
+    let type = "node"
+    let id: UUID
+    let node: Node
+}
+
+/// JSON Lines record marking an initial node.
+private struct KripkeStructureInitialRecord: Encodable {
+    let type = "initial"
+    let nodeID: UUID
+}
+
+/// JSON Lines record containing one directed, costed transition.
+private struct KripkeStructureEdgeRecord: Encodable {
+    let type = "edge"
+    let sourceID: UUID
+    let targetID: UUID
+    let cost: Cost
+}
+
+/// JSON Lines record terminating the export and recording its counts.
+private struct KripkeStructureFooter: Encodable {
+    let type = "end"
+    let nodeCount: Int
+    let initialNodeCount: Int
+    let edgeCount: Int
+}
+
+/// Add incremental JSON Lines export to graph stores.
+extension KripkeStructureStore {
+
+    /// Write the stored graph as a versioned JSON Lines file without materializing the full graph.
+    ///
+    /// The output consists of one JSON object per line: a header, node records, initial-node records,
+    /// edge records, and a final count record. Node and edge ordering is unspecified. The `limit` used for
+    /// edge pages counts source edge lists, so a single high-degree node may require memory proportional to
+    /// its outgoing edge count. The caller must prevent store mutation for the duration of this operation.
+    /// The destination is atomically replaced only after the export completes successfully.
+    ///
+    /// - Parameters:
+    ///   - fileURL: Destination file URL. Its parent directory must already exist.
+    ///   - encoder: Encoder used for each individual record. Pretty-printed output is disabled to keep records
+    ///     on single lines.
+    ///   - pageSize: Maximum number of nodes or source edge lists fetched per page.
+    /// - Throws: An error if the store cannot be read, a referenced node is missing, or writing fails.
+    public func writeJSONLines(
+        to fileURL: URL,
+        encoder: JSONEncoder = JSONEncoder(),
+        pageSize: Int = 1024
+    ) async throws {
+        guard fileURL.isFileURL, pageSize > 0 else {
+            throw StorageError.invalidInput(message: "A file URL and positive page size are required.")
+        }
+        let fileManager = FileManager.default
+        let temporaryURL =
+            fileURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
+        guard fileManager.createFile(atPath: temporaryURL.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: temporaryURL])
+        }
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forWritingTo: temporaryURL)
+        } catch {
+            try? fileManager.removeItem(at: temporaryURL)
+            throw error
+        }
+        defer {
+            try? handle.close()
+            try? fileManager.removeItem(at: temporaryURL)
+        }
+        let lineEncoder = JSONEncoder()
+        lineEncoder.dateEncodingStrategy = encoder.dateEncodingStrategy
+        lineEncoder.dataEncodingStrategy = encoder.dataEncodingStrategy
+        lineEncoder.nonConformingFloatEncodingStrategy = encoder.nonConformingFloatEncodingStrategy
+        lineEncoder.keyEncodingStrategy = encoder.keyEncodingStrategy
+        lineEncoder.userInfo = encoder.userInfo
+        lineEncoder.outputFormatting = encoder.outputFormatting.subtracting(.prettyPrinted)
+        var nodeCount = 0
+        var initialNodeCount = 0
+        var edgeCount = 0
+
+        func writeLine<Record: Encodable>(_ record: Record) throws {
+            var data = try lineEncoder.encode(record)
+            data.append(0x0A)
+            try handle.write(contentsOf: data)
+        }
+
+        try writeLine(KripkeStructureHeader())
+
+        var nodesCursor: StoreCursor?
+        repeat {
+            let page = try await self.nodes(after: nodesCursor, limit: pageSize)
+            let ids = try await self.ids(nodes: page.items)
+            guard ids.count == page.items.count else {
+                throw StorageError.corruptedStore(message: "Node ID count does not match node count.")
+            }
+            for (node, id) in zip(page.items, ids) {
+                guard let id else {
+                    throw StorageError.corruptedStore(message: "A stored node has no ID.")
+                }
+                try writeLine(KripkeStructureNodeRecord(id: id, node: node))
+                nodeCount += 1
+            }
+            nodesCursor = page.nextCursor
+        } while nodesCursor != nil
+
+        var initialCursor: StoreCursor?
+        repeat {
+            let page = try await self.initialNodes(after: initialCursor, limit: pageSize)
+            let ids = try await self.ids(nodes: page.items)
+            guard ids.count == page.items.count else {
+                throw StorageError.corruptedStore(message: "Initial node ID count does not match node count.")
+            }
+            for id in ids {
+                guard let id else {
+                    throw StorageError.corruptedStore(message: "An initial node has no stored ID.")
+                }
+                try writeLine(KripkeStructureInitialRecord(nodeID: id))
+                initialNodeCount += 1
+            }
+            initialCursor = page.nextCursor
+        } while initialCursor != nil
+
+        var edgesCursor: StoreCursor?
+        repeat {
+            let page = try await self.edges(after: edgesCursor, limit: pageSize)
+            for view in page.items {
+                let targetNodes = view.edges.map(\.target)
+                let targetIDs = try await self.ids(nodes: targetNodes)
+                guard targetIDs.count == view.edges.count else {
+                    throw StorageError.corruptedStore(
+                        message: "Edge target ID count does not match edge count."
+                    )
+                }
+                for (edge, targetID) in zip(view.edges, targetIDs) {
+                    guard let targetID else {
+                        throw StorageError.corruptedStore(message: "An edge target has no stored ID.")
+                    }
+                    try writeLine(
+                        KripkeStructureEdgeRecord(
+                            sourceID: view.nodeId,
+                            targetID: targetID,
+                            cost: edge.cost
+                        )
+                    )
+                    edgeCount += 1
+                }
+            }
+            edgesCursor = page.nextCursor
+        } while edgesCursor != nil
+
+        try writeLine(
+            KripkeStructureFooter(
+                nodeCount: nodeCount,
+                initialNodeCount: initialNodeCount,
+                edgeCount: edgeCount
+            )
+        )
+        try handle.synchronize()
+        try handle.close()
+
+        if fileManager.fileExists(atPath: fileURL.path) {
+            _ = try fileManager.replaceItemAt(fileURL, withItemAt: temporaryURL)
+        } else {
+            try fileManager.moveItem(at: temporaryURL, to: fileURL)
+        }
+    }
+
+}

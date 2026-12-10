@@ -7,6 +7,20 @@ import VHDLParsing
 @Suite
 struct KripkeStructureTests {
 
+    /// Compare graph contents without requiring an order for outgoing edges.
+    private func expectSameGraph(_ actual: KripkeStructure, _ expected: KripkeStructure) {
+        #expect(Set(actual.nodes) == Set(expected.nodes))
+        #expect(actual.initialStates == expected.initialStates)
+        #expect(Set(actual.edges.keys) == Set(expected.edges.keys))
+        for (source, expectedEdges) in expected.edges {
+            let actualEdges = actual.edges[source] ?? []
+            #expect(
+                Dictionary(grouping: actualEdges, by: \.self).mapValues(\.count)
+                    == Dictionary(grouping: expectedEdges, by: \.self).mapValues(\.count)
+            )
+        }
+    }
+
     /// Test kripke structure is created for simple arrangements.
     @Test("Kripke structures can be created for arrangements with a single machine.")
     func testSingleMachineArrangement() async {
@@ -26,7 +40,7 @@ struct KripkeStructureTests {
             edges: Dictionary(uniqueKeysWithValues: edges),
             initialStates: initialStates
         )
-        #expect(expected == actual)
+        expectSameGraph(actual, expected)
     }
 
     /// Test kripke structure with multiple machines.
@@ -38,7 +52,7 @@ struct KripkeStructureTests {
             engine: .default
         )
         let expected = KripkeStructure.combinedStructure
-        #expect(actual == expected)
+        expectSameGraph(actual, expected)
     }
 
     @Test("CPU traversal preserves the multi-machine graph.")
@@ -48,7 +62,7 @@ struct KripkeStructureTests {
             kripkeStructures: [.pingPong(): .pingPong, .quickTimer(): .quickTimer],
             engine: .CPU
         )
-        #expect(actual == KripkeStructure.combinedStructure)
+        expectSameGraph(actual, .combinedStructure)
     }
 
     /// The caller-provided store path produces the same graph as the default in-memory path.
@@ -63,7 +77,7 @@ struct KripkeStructureTests {
                 engine: engine,
                 store: store
             )
-            #expect(actual == KripkeStructure.combinedStructure)
+            expectSameGraph(actual, .combinedStructure)
             let stored = try await KripkeStructure(store: store)
             #expect(stored == actual)
         }
@@ -160,7 +174,7 @@ struct KripkeStructureTests {
                 kripkeStructures: [.pingPong(): .pingPong, .quickTimer(): .quickTimer],
                 engine: engine
             )
-            #expect(combined == KripkeStructure.combinedStructure)
+            expectSameGraph(combined, .combinedStructure)
             for structure in [single, combined] {
                 #expect(!structure.edges.isEmpty)
                 for edges in structure.edges.values {
@@ -189,7 +203,7 @@ struct KripkeStructureTests {
             engine: .CPU
         )
 
-        #expect(actual == KripkeStructure.combinedStructure)
+        expectSameGraph(actual, .combinedStructure)
     }
 
     /// Test that a writer can change a shared signal while another machine retains its input.
@@ -285,7 +299,7 @@ struct KripkeStructureTests {
             engine: .CPU
         )
 
-        #expect(actual == expected)
+        expectSameGraph(actual, expected)
     }
 }
 
