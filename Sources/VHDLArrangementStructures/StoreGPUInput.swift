@@ -12,6 +12,25 @@ struct StoreGPUBatch: Sendable {
     let counts: [UInt32]
     /// Target keys grouped by source.
     let targets: [UInt64]
+    /// Discovered but not yet expanded combined nodes after this batch.
+    let pendingCount: Int
+    /// Combined nodes expanded through this batch.
+    let processedCount: Int
+
+    /// Create a batch with optional traversal counters for test fixtures and legacy adapters.
+    init(
+        sources: [UInt64],
+        counts: [UInt32],
+        targets: [UInt64],
+        pendingCount: Int = 0,
+        processedCount: Int = 0
+    ) {
+        self.sources = sources
+        self.counts = counts
+        self.targets = targets
+        self.pendingCount = pendingCount
+        self.processedCount = processedCount
+    }
 }
 
 /// Compact GPU input built from store pages without retaining component node payloads.

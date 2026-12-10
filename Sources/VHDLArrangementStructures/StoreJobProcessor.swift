@@ -42,6 +42,8 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
     let instances: [LLFSMInstance]
     /// Whether a traversal is active.
     private var running = false
+    /// Progress state for the current traversal.
+    var progress = StoreJobProgress()
 
     /// Create a store-only processor without querying or mutating any graph.
     init(arrangement: Arrangement, components: [LLFSMInstance: any KripkeStructureStore], output: Store) {
@@ -61,6 +63,7 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
         }
         self.running = true
         defer { self.running = false }
+        self.progress = StoreJobProgress()
         try Task.checkCancellation()
         let factors = try await self.initialFactors()
         try Task.checkCancellation()
@@ -80,10 +83,22 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
                 pending.append(PendingJob(outputID: id, componentIDs: ids))
             }
         }
+        print("Folding Kripke structures together...")
+        self.progress.report(pending: pending.count, inFlight: 0, processed: 0, force: true)
         #if canImport(Metal)
-        if engine != .CPU, try await self.expandGPU(pending: pending) { return }
+        if engine != .CPU, try await self.expandGPU(pending: pending) {
+            self.progress.report(pending: 0, inFlight: 0, processed: pending.count, force: true)
+            self.progress.finish()
+            print("...Done!")
+            return
+        }
         #endif
         try await self.expandCPU(pending: pending, scheduled: scheduled)
+    }
+
+    /// Report GPU traversal counts from its isolated streaming callback.
+    func reportGPUProgress(pending: Int, processed: Int) {
+        self.progress.report(pending: pending, inFlight: 0, processed: processed)
     }
 
     /// Page and filter component initial states, retaining only accepted UUIDs.
@@ -138,11 +153,13 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
         let components = self.components
         let arrangement = self.arrangement
         var inFlight = 0
+        var jobsProcessed = 0
         try await withThrowingTaskGroup(of: Expansion.self) { group in
             while !pending.isEmpty || inFlight > 0 {
                 try Task.checkCancellation()
                 while inFlight < workerCount, let job = pending.popLast() {
                     inFlight += 1
+                    jobsProcessed += 1
                     group.addTask {
                         try await Self.expand(
                             job,
@@ -151,6 +168,11 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
                             arrangement: arrangement
                         )
                     }
+                    self.progress.report(
+                        pending: pending.count,
+                        inFlight: inFlight,
+                        processed: jobsProcessed
+                    )
                 }
                 guard let expansion = try await group.next() else { break }
                 inFlight -= 1
@@ -164,8 +186,12 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
                 for (id, componentIDs) in zip(ids, expansion.successors) where scheduled.insert(id).inserted {
                     pending.append(PendingJob(outputID: id, componentIDs: componentIDs))
                 }
+                self.progress.report(pending: pending.count, inFlight: inFlight, processed: jobsProcessed)
             }
         }
+        self.progress.report(pending: 0, inFlight: 0, processed: jobsProcessed, force: true)
+        self.progress.finish()
+        print("...Done!")
     }
 
     /// Resolve only the component payloads needed for one combined state.

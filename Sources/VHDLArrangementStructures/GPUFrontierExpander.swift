@@ -1095,7 +1095,9 @@ final class GPUFrontierExpander {
                 let batch = StoreBatch(
                     sources: Array(UnsafeBufferPointer(start: keys + processed + start, count: end - start)),
                     counts: Array(UnsafeBufferPointer(start: total + start, count: end - start)),
-                    targets: (0..<cumulative).map { keys[Int(dst[$0])] }
+                    targets: (0..<cumulative).map { keys[Int(dst[$0])] },
+                    pendingCount: self.nodeCount - processed - end,
+                    processedCount: processed + end
                 )
                 try await sink(batch)
                 start = end

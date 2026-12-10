@@ -23,6 +23,7 @@ extension StoreJobProcessor {
             output: self.output
         )
         try await expander.exploreStreaming(initialKeys: keys, isolation: self) { batch in
+            await self.reportGPUProgress(pending: batch.pendingCount, processed: batch.processedCount)
             try await sink.write(batch)
         }
         return true
