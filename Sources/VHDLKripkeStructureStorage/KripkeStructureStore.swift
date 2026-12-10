@@ -144,6 +144,13 @@ public protocol KripkeStructureStore: Sendable {
     /// - SeeAlso: ``Node``.
     func isInitial(node: UUID) async throws -> Bool
 
+    /// Load an entire Kripke structure into the store.
+    ///
+    /// - Parameter structure: The Kripke structure to load.
+    /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``KripkeStructure``.
+    func load(structure: KripkeStructure) async throws
+
     /// Mark a node as an initial node in the store.
     ///
     /// - Parameter node: The UUID of the node to mark as initial.

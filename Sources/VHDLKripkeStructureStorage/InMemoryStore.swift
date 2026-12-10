@@ -365,6 +365,61 @@ public actor InMemoryStore: KripkeStructureStore {
         return self.initialNodes.contains(node)
     }
 
+    /// Load an entire structure into the store.
+    @inlinable
+    public func load(structure: KripkeStructure) async throws(StorageError) {
+        var newIDs: [UUID] = []
+        let firstNode = self.firstNode
+        let lastNode = self.lastNode
+        var initialNodes: Set<UUID> = []
+        var newEdges: [UUID: Set<Edge>] = [:]
+        do throws(StorageError) {
+            for node in structure.nodes {
+                if let id = self.ids[node] {
+                    if structure.initialStates.contains(node) {
+                        initialNodes.insert(id.current)
+                    }
+                    continue
+                }
+                let id = try self.performAddNode(node: node)
+                newIDs.append(id)
+                if structure.initialStates.contains(node) {
+                    initialNodes.insert(id)
+                }
+            }
+            for (node, edges) in structure.edges {
+                guard let id = self.ids[node]?.current else {
+                    throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
+                }
+                let currentEdges = self.edges[id] ?? []
+                let filteredEdges = Set(edges).subtracting(currentEdges)
+                newEdges[id] = filteredEdges
+                self.edges[id, default: []].formUnion(filteredEdges)
+            }
+        } catch {
+            newEdges.forEach {
+                self.edges[$0.key]?.subtract($0.value)
+            }
+            newIDs.forEach {
+                if let node = self.nodes[$0] {
+                    self.ids[node] = nil
+                }
+                self.nodes[$0] = nil
+            }
+            self.firstNode = firstNode
+            self.lastNode = lastNode
+            if let lastNode {
+                guard let lastNodeObj = self.nodes[lastNode] else {
+                    throw StorageError.corruptedStore(message: "Missing id for nodes.")
+                }
+                self.ids[lastNodeObj]?.next = nil
+            }
+            throw error
+        }
+        let newInitialNodes = initialNodes.subtracting(self.initialNodes)
+        self.initialNodes.append(contentsOf: newInitialNodes)
+    }
+
     /// Mark a node as an initial node in the store.
     @inlinable
     public func makeInitial(node: UUID) async throws(StorageError) {
