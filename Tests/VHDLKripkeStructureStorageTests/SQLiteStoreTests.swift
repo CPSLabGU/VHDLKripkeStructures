@@ -179,6 +179,41 @@ struct SQLiteStoreTests {
         await store.close()
     }
 
+    /// Check indexed insertion merges equal values, preserves costs, and rolls back on missing endpoints.
+    @Test("SQLite indexed batches preserve graph identity and roll back invalid references.")
+    func indexedBatches() async throws {
+        let store = try SQLiteStore()
+        let source = try self.node(0)
+        let target = try self.node(1)
+        let sourceID = try await store.addNode(node: source)
+        try await store.makeInitial(node: sourceID)
+        let firstEdge = self.edge(target)
+        let secondEdge = self.edge(target, cost: 2)
+        let ids = try await store.addIndexedBatch(
+            nodes: [source, target, target],
+            adjacency: [(.incoming(0), [.incoming(1), .incoming(2)], firstEdge.cost)]
+        )
+        let targetID = try #require(ids.last)
+        #expect(ids == [sourceID, targetID, targetID])
+        _ = try await store.addIndexedBatch(
+            nodes: [],
+            adjacency: [(.stored(sourceID), [.stored(targetID)], secondEdge.cost)]
+        )
+        let missing = try self.node(2)
+        await #expect(throws: SQLiteStoreError.self) {
+            _ = try await store.addIndexedBatch(
+                nodes: [missing],
+                adjacency: [(.stored(sourceID), [.incoming(0), .stored(UUID())], firstEdge.cost)]
+            )
+        }
+        let edges = try await store.edges(node: sourceID)
+        #expect(edges.count == 2)
+        #expect(Set(edges) == [firstEdge, secondEdge])
+        #expect(try await store.id(node: missing) == nil)
+        #expect(try await store.isInitial(node: sourceID))
+        await store.close()
+    }
+
     /// Force a mid-batch SQLite failure to verify source, target, and edge rollback.
     @Test("SQLite errors roll back all mutations in a batch.")
     func rollback() async throws {

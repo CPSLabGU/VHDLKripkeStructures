@@ -239,7 +239,7 @@ struct KripkeStructureTests {
     /// Verify the store-only builder handles empty initials and checks inputs before resetting output.
     @Test("GPU output writes consecutive complete batches and rejects malformed counts.")
     func testStoreGPUOutputBatches() async throws {
-        let component = InMemoryStore()
+        let component = try SQLiteStore()
         let graph = KripkeStructure.pingPong
         try await component.load(structure: graph)
         let arrangement = Arrangement.pingPongArrangement
@@ -264,6 +264,7 @@ struct KripkeStructureTests {
                 )
             }
         )
+        var replay: StoreGPUBatch?
         for node in graph.nodes {
             let id = try #require(try await component.id(node: node))
             let key = try #require(prepared.key(ids: [id]))
@@ -273,10 +274,12 @@ struct KripkeStructureTests {
                 let id = try #require(id)
                 return try #require(prepared.key(ids: [id]))
             }
-            try await sink.write(
-                StoreGPUBatch(sources: [key], counts: [UInt32(edges.count)], targets: targetKeys)
-            )
+            let batch = StoreGPUBatch(sources: [key], counts: [UInt32(edges.count)], targets: targetKeys)
+            replay = replay ?? batch
+            try await sink.write(batch)
         }
+        await component.close()
+        try await sink.write(try #require(replay))
         let initialNodes = graph.initialStates.compactMap { scoped[$0] }
         let initialIDs = try await output.ids(nodes: initialNodes)
         try await output.makeInitial(nodes: initialIDs.compactMap { $0 })

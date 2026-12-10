@@ -2,6 +2,14 @@ import CSQLite
 import Foundation
 import VHDLKripkeStructures
 
+/// An edge endpoint already stored or supplied in the current batch's node array.
+package enum SQLiteBatchEndpoint: Sendable {
+    /// An existing node identifier.
+    case stored(UUID)
+    /// An index into the batch's new node array.
+    case incoming(Int)
+}
+
 /// A disk-backed graph store with atomic writes and bounded, indexed reads.
 public actor SQLiteStore: KripkeStructureStore {
     /// The connection, absent after explicit closure.
@@ -160,6 +168,44 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
+    /// Intern incoming nodes and insert UUID-based adjacency lists in one transaction.
+    /// Returns the incoming nodes' UUIDs in input order, including equal node values.
+    package func addIndexedBatch(
+        nodes: [Node],
+        adjacency: [(source: SQLiteBatchEndpoint, targets: [SQLiteBatchEndpoint], cost: Cost)]
+    ) throws -> [UUID] {
+        let database = try self.database
+        return try database.transaction {
+            let ids = try nodes.map { try self.intern($0, database: database) }
+            func resolve(_ endpoint: SQLiteBatchEndpoint) throws -> UUID {
+                switch endpoint {
+                case .stored(let id):
+                    return id
+                case .incoming(let index):
+                    guard ids.indices.contains(index) else {
+                        throw StorageError.invalidInput(message: "Invalid incoming node index.")
+                    }
+                    return ids[index]
+                }
+            }
+            var encodedCosts: [Cost: Data] = [:]
+            for list in adjacency {
+                let source = try resolve(list.source).uuidString
+                let cost = try encodedCosts[list.cost] ?? self.encoder.encode(list.cost)
+                encodedCosts[list.cost] = cost
+                for target in list.targets {
+                    try self.insertEdge(
+                        source: source,
+                        target: resolve(target),
+                        cost: cost,
+                        database: database
+                    )
+                }
+            }
+            return ids
+        }
+    }
+
     /// Append distinct edges, interning targets and returning one UUID per input edge.
     public func addEdges(node: UUID, edges: [Edge]) throws -> [UUID] {
         let database = try self.database
@@ -312,13 +358,22 @@ public actor SQLiteStore: KripkeStructureStore {
     private func insertEdges(_ edges: [Edge], source: UUID, database: SQLiteConnection) throws -> [UUID] {
         try edges.map { edge in
             let target = try self.intern(edge.target, database: database)
-            try database.execute(
-                "INSERT INTO edges(source, target, cost) VALUES (?, ?, ?) "
-                    + "ON CONFLICT(source, target, cost) DO NOTHING",
-                [.text(source.uuidString), .text(target.uuidString), .blob(self.encoder.encode(edge.cost))]
+            try self.insertEdge(
+                source: source.uuidString,
+                target: target,
+                cost: self.encoder.encode(edge.cost),
+                database: database
             )
             return target
         }
+    }
+
+    /// Write an edge by UUID, letting foreign keys validate endpoints and the primary key deduplicate.
+    private func insertEdge(source: String, target: UUID, cost: Data, database: SQLiteConnection) throws {
+        try database.execute(
+            "INSERT INTO edges(source, target, cost) VALUES (?, ?, ?) ON CONFLICT(source, target, cost) DO NOTHING",
+            [.text(source), .text(target.uuidString), .blob(cost)]
+        )
     }
 
     /// Read targets through the node table, decoding one complete source list.
