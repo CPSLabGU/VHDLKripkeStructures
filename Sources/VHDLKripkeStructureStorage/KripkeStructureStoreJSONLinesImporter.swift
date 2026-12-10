@@ -213,7 +213,7 @@ enum KripkeStructureStoreJSONLinesImporter {
             .map { pending, target in
                 Edge(target: target, cost: pending.cost)
             }
-        try await store.addEdges(node: sourceID, edges: edges)
+        _ = try await store.addEdges(node: sourceID, edges: edges)
     }
 }
 

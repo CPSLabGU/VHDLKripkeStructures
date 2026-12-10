@@ -258,9 +258,8 @@ actor JobProcessor<Store: KripkeStructureStore> {
                         fatalError("Result for source node contains no jobs or edges: \(result.sourceNode)")
                     }
                     inFlight -= 1
-                    _ = try await self.store.addNodes(nodes: result.edges.map(\.target))
                     let sourceID = try await self.store.addNode(node: result.sourceNode)
-                    try await self.store.addEdges(node: sourceID, edges: result.edges)
+                    _ = try await self.store.addEdges(node: sourceID, edges: result.edges)
                     self.jobs.append(
                         contentsOf: result.jobs.filter {
                             !dispatchedNodes.contains(Node(node: $0.node, arrangement: $0.arrangement))

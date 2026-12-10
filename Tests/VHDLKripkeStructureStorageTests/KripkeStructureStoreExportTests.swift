@@ -147,17 +147,18 @@ struct KripkeStructureStoreExportTests {
         let fileURL = directory.appendingPathComponent("high-degree.jsonl")
         let store = InMemoryStore()
         let targets = try (1...1025).map { try makeNode($0) }
-        _ = try await store.addNodes(nodes: targets)
         let source = try makeNode(2000)
         let sourceID = try await store.addNode(node: source)
         let edges = targets.map { makeEdge(target: $0) }
-        try await store.addEdges(node: sourceID, edges: edges)
+        let targetIDs = try await store.addEdges(node: sourceID, edges: edges)
+        #expect(try await store.nodes(ids: targetIDs) == targets)
 
         try await store.writeJSONLines(to: fileURL, pageSize: 1)
         let restored = try await InMemoryStore(contentsOfJSONLines: fileURL)
 
         #expect(try await restored.edges(node: sourceID).count == targets.count)
         #expect(Set(try await restored.edges(node: sourceID)) == Set(edges))
+        #expect(try await restored.ids(nodes: targets) == targetIDs.map { Optional($0) })
     }
 
     @Test("In-memory import rejects unsupported and incomplete JSON Lines files.")

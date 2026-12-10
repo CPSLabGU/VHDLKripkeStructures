@@ -13,7 +13,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameters:
     ///   - node: The UUID of the node to add edges to.
     ///   - edges: The edges to add to the node.
-    /// - Returns: The UUIDs of the target nodes for the added edges.
+    /// - Returns: One target UUID per input edge, in input order, including duplicate or existing edges.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
     func addEdges(node: UUID, edges: [Edge]) async throws -> [UUID]
@@ -27,7 +27,8 @@ public protocol KripkeStructureStore: Sendable {
     /// - Parameters:
     ///   - nodes: The UUIDs of the nodes to add edges to.
     ///   - edges: The edges to add to the nodes.
-    /// - Returns: The UUIDs of the target nodes for the added edges.
+    /// - Returns: Target UUIDs grouped in source order, with one UUID per input edge in edge order,
+    /// including duplicate or existing edges.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
     func addEdges(nodes: [UUID], edges: [[Edge]]) async throws -> [[UUID]]
