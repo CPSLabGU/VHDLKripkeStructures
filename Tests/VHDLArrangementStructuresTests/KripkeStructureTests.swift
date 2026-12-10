@@ -92,18 +92,20 @@ struct KripkeStructureTests {
             currentState: .initial,
             executeOnEntry: true,
             nextState: .initial,
-            properties: [:]
+            properties: [.x: .bit(value: .low)]
         )
         let second = Node(
             type: .write,
             currentState: .ping,
             executeOnEntry: true,
             nextState: .pong,
-            properties: [:]
+            properties: [.x: .bit(value: .high)]
         )
         let edge = Edge(target: second, cost: .read)
         let ids = try await store.addNodesAndEdges(nodes: [first, second], edges: [[edge], []])
         try await store.makeInitial(node: ids[0])
+        #expect(try await store.edges(node: ids[0]) == [edge])
+        #expect(try await store.isInitial(node: ids[0]))
 
         let actual = try await KripkeStructure(store: store, pageSize: 1)
 

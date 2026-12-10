@@ -36,6 +36,17 @@ public protocol KripkeStructureStore: Sendable {
     /// - SeeAlso: ``Node``.
     func addNode(node: Node) async throws -> UUID
 
+    /// Add a node with a stable caller-supplied identifier, for importing serialized graphs.
+    ///
+    /// Implementations must reject an ID that is already in use and a node value already present in the
+    /// store.
+    /// - Parameters:
+    ///   - node: The node to add.
+    ///   - id: The stable identifier to associate with the node.
+    /// - Throws: An error if the ID or node already exists, or if storage fails.
+    /// - SeeAlso: ``Node``.
+    func addNode(node: Node, withID id: UUID) async throws
+
     /// Add multiple nodes to the store if they don't exist.
     ///
     /// - Parameter nodes: The nodes to add.
@@ -72,10 +83,10 @@ public protocol KripkeStructureStore: Sendable {
 
     /// Read source edge lists, continuing after `cursor` when provided.
     ///
-    /// The order of returned edge lists and each list's edges is unspecified. `limit` is the maximum number of
-    /// source edge lists, and each returned view contains the source's complete edge list. Callers must use a
-    /// cursor only with the store and query that produced it; implementations reject malformed or out-of-range
-    /// cursors and non-positive limits.
+    /// The order of returned edge lists and each list's edges is unspecified. `limit` is the maximum number
+    /// of source edge lists, and each returned view contains the source's complete edge list. Callers must
+    /// use a cursor only with the store and query that produced it; implementations reject malformed or
+    /// out-of-range cursors and non-positive limits.
     /// - Parameters:
     ///   - cursor: The cursor to continue from, or `nil` to start from the beginning.
     ///   - limit: The maximum number of edges to retrieve.

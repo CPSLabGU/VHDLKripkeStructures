@@ -2,36 +2,36 @@ import Foundation
 import VHDLKripkeStructures
 
 /// JSON Lines record describing the exported graph format.
-private struct KripkeStructureHeader: Encodable {
-    let type = "header"
-    let format = "KripkeStructureJSONLines"
-    let version = 1
+struct KripkeStructureHeader: Codable {
+    let type: String
+    let format: String
+    let version: Int
 }
 
 /// JSON Lines record containing one graph node.
-private struct KripkeStructureNodeRecord: Encodable {
-    let type = "node"
+struct KripkeStructureNodeRecord: Codable {
+    let type: String
     let id: UUID
     let node: Node
 }
 
 /// JSON Lines record marking an initial node.
-private struct KripkeStructureInitialRecord: Encodable {
-    let type = "initial"
+struct KripkeStructureInitialRecord: Codable {
+    let type: String
     let nodeID: UUID
 }
 
 /// JSON Lines record containing one directed, costed transition.
-private struct KripkeStructureEdgeRecord: Encodable {
-    let type = "edge"
+struct KripkeStructureEdgeRecord: Codable {
+    let type: String
     let sourceID: UUID
     let targetID: UUID
     let cost: Cost
 }
 
 /// JSON Lines record terminating the export and recording its counts.
-private struct KripkeStructureFooter: Encodable {
-    let type = "end"
+struct KripkeStructureFooter: Codable {
+    let type: String
     let nodeCount: Int
     let initialNodeCount: Int
     let edgeCount: Int
@@ -98,7 +98,9 @@ extension KripkeStructureStore {
             try handle.write(contentsOf: data)
         }
 
-        try writeLine(KripkeStructureHeader())
+        try writeLine(
+            KripkeStructureHeader(type: "header", format: "KripkeStructureJSONLines", version: 1)
+        )
 
         var nodesCursor: StoreCursor?
         repeat {
@@ -111,7 +113,7 @@ extension KripkeStructureStore {
                 guard let id else {
                     throw StorageError.corruptedStore(message: "A stored node has no ID.")
                 }
-                try writeLine(KripkeStructureNodeRecord(id: id, node: node))
+                try writeLine(KripkeStructureNodeRecord(type: "node", id: id, node: node))
                 nodeCount += 1
             }
             nodesCursor = page.nextCursor
@@ -128,7 +130,7 @@ extension KripkeStructureStore {
                 guard let id else {
                     throw StorageError.corruptedStore(message: "An initial node has no stored ID.")
                 }
-                try writeLine(KripkeStructureInitialRecord(nodeID: id))
+                try writeLine(KripkeStructureInitialRecord(type: "initial", nodeID: id))
                 initialNodeCount += 1
             }
             initialCursor = page.nextCursor
@@ -151,6 +153,7 @@ extension KripkeStructureStore {
                     }
                     try writeLine(
                         KripkeStructureEdgeRecord(
+                            type: "edge",
                             sourceID: view.nodeId,
                             targetID: targetID,
                             cost: edge.cost
@@ -164,6 +167,7 @@ extension KripkeStructureStore {
 
         try writeLine(
             KripkeStructureFooter(
+                type: "end",
                 nodeCount: nodeCount,
                 initialNodeCount: initialNodeCount,
                 edgeCount: edgeCount

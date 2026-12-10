@@ -27,6 +27,18 @@ public actor InMemoryStore: KripkeStructureStore {
     @inlinable
     public init() {}
 
+    /// Construct an in-memory store from a versioned JSON Lines graph file.
+    ///
+    /// The file is decoded incrementally and retains its serialized node IDs.
+    /// - Parameters:
+    ///   - contentsOfJSONLines: URL of a JSON Lines file produced by
+    /// ``KripkeStructureStore/writeJSONLines(to:encoder:pageSize:)``.
+    ///   - decoder: Decoder used for each record.
+    /// - Throws: An error if the URL cannot be read or the file is malformed or unsupported.
+    public init(contentsOfJSONLines fileURL: URL, decoder: JSONDecoder = JSONDecoder()) async throws {
+        try await KripkeStructureStoreJSONLinesImporter.load(from: fileURL, into: self, decoder: decoder)
+    }
+
     /// Add edges to a node.
     @inlinable
     public func addEdges(node: UUID, edges: [Edge]) async throws(StorageError) {
@@ -64,6 +76,12 @@ public actor InMemoryStore: KripkeStructureStore {
     @inlinable
     public func addNode(node: Node) async throws(StorageError) -> UUID {
         try self.performGetOrAddNode(node: node)
+    }
+
+    /// Add a node using a stable identifier while importing a serialized graph.
+    @inlinable
+    public func addNode(node: Node, withID id: UUID) async throws(StorageError) {
+        _ = try self.performAddNode(node: node, withID: id)
     }
 
     /// Add or get multiple nodes to the storage.
@@ -390,6 +408,45 @@ public actor InMemoryStore: KripkeStructureStore {
         return id
     }
 
+    /// Insert a node using a stable identifier from a serialized graph.
+    @usableFromInline
+    func performAddNode(node: Node, withID id: UUID) throws(StorageError) -> UUID {
+        guard self.nodes[id] == nil else {
+            throw StorageError.invalidInput(message: "Node ID already exists in storage.")
+        }
+        guard self.ids[node] == nil else {
+            throw StorageError.invalidInput(message: "Node already exists in storage.")
+        }
+        let previousNode = self.lastNode
+        let previousLinks: NodeLinkedList?
+        if let previousNode {
+            guard let previousValue = self.nodes[previousNode], let links = self.ids[previousValue],
+                links.current == previousNode, links.next == nil
+            else {
+                throw StorageError.corruptedStore(message: "Last node does not exist in storage.")
+            }
+            previousLinks = links
+        } else {
+            guard self.firstNode == nil, self.nodes.isEmpty, self.ids.isEmpty else {
+                throw StorageError.corruptedStore(message: "Store node links are inconsistent.")
+            }
+            previousLinks = nil
+        }
+        if let previousNode, let previousLinks, let previousValue = self.nodes[previousNode] {
+            self.ids[previousValue] = NodeLinkedList(
+                current: previousLinks.current,
+                previous: previousLinks.previous,
+                next: id
+            )
+        } else {
+            self.firstNode = id
+        }
+        self.lastNode = id
+        self.nodes[id] = node
+        self.ids[node] = NodeLinkedList(current: id, previous: previousNode, next: nil)
+        return id
+    }
+
 }
 
 // swiftlint:enable type_body_length
@@ -458,4 +515,5 @@ struct NodeLinkedList {
         self.previous = previous
         self.next = next
     }
+    // swiftlint:disable:next file_length
 }

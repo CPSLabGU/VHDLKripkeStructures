@@ -272,7 +272,7 @@ actor JobProcessor<Store: KripkeStructureStore> {
         showJobsLeft(force: true)
         FileHandle.standardOutput.write(Data("\n".utf8))
         print("...Done!")
-        let structure = try await KripkeStructure(store: self.store)
+        let structure = try await KripkeStructure(store: self.store, pageSize: 1024)
         let edgeCount = structure.edges.values.reduce(0) { $0 + $1.count }
         let totalNodeCount = kripkeStructures.reduce(0) { $0 + $1.value.nodes.count }
         let reduction = (Double(structure.nodes.count) / Double(totalNodeCount) * 100.0 - 100.0)

@@ -110,4 +110,74 @@ struct KripkeStructureStoreExportTests {
         let record = try JSONSerialization.jsonObject(with: Data(header.utf8)) as? [String: Any]
         #expect(record?["type"] as? String == "header")
     }
+
+    @Test("In-memory stores can be initialized from streamed JSON Lines files.")
+    func testStoreImportRoundTrip() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("graph.jsonl")
+        let source = InMemoryStore()
+        let nodes = try (1...3).map { try makeNode($0) }
+        let edges = [
+            [makeEdge(target: nodes[1])],
+            [makeEdge(target: nodes[2])],
+            [makeEdge(target: nodes[0])],
+        ]
+        let ids = try await source.addNodesAndEdges(nodes: nodes, edges: edges)
+        try await source.makeInitial(nodes: [ids[0], ids[2]])
+        let sourceGraph = try await KripkeStructure(store: source, pageSize: 1)
+
+        try await source.writeJSONLines(to: fileURL, pageSize: 1)
+        let restored = try await InMemoryStore(contentsOfJSONLines: fileURL)
+        let restoredGraph = try await KripkeStructure(store: restored, pageSize: 1)
+
+        #expect(Set(restoredGraph.nodes) == Set(sourceGraph.nodes))
+        #expect(Set(restoredGraph.edges.keys) == Set(sourceGraph.edges.keys))
+        for (node, edges) in sourceGraph.edges {
+            #expect(Set(restoredGraph.edges[node] ?? []) == Set(edges))
+        }
+        #expect(restoredGraph.initialStates == sourceGraph.initialStates)
+        #expect(try await restored.ids(nodes: nodes) == ids)
+    }
+
+    @Test("Importer flushes high-degree source edges in bounded batches.")
+    func testImportHighDegreeSource() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("high-degree.jsonl")
+        let store = InMemoryStore()
+        let targets = try (1...1025).map { try makeNode($0) }
+        _ = try await store.addNodes(nodes: targets)
+        let source = try makeNode(2000)
+        let sourceID = try await store.addNode(node: source)
+        let edges = targets.map { makeEdge(target: $0) }
+        try await store.addEdges(node: sourceID, edges: edges)
+
+        try await store.writeJSONLines(to: fileURL, pageSize: 1)
+        let restored = try await InMemoryStore(contentsOfJSONLines: fileURL)
+
+        #expect(try await restored.edges(node: sourceID).count == targets.count)
+        #expect(Set(try await restored.edges(node: sourceID)) == Set(edges))
+    }
+
+    @Test("In-memory import rejects unsupported and incomplete JSON Lines files.")
+    func testStoreImportRejectsMalformedFiles() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("graph.jsonl")
+        let malformedFiles = [
+            "",
+            #"{"type":"header","format":"Other","version":1}"#,
+            #"{"type":"header","format":"KripkeStructureJSONLines","version":1}"#,
+            "\n",
+            "not-json\n",
+        ]
+
+        for contents in malformedFiles {
+            try Data(contents.utf8).write(to: fileURL)
+            await #expect(throws: (any Error).self) {
+                try await InMemoryStore(contentsOfJSONLines: fileURL)
+            }
+        }
+    }
 }
