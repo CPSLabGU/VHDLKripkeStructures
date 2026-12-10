@@ -95,6 +95,8 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
             )
             self.progress.finish()
             print("...Done!")
+            print("Number of nodes: \(try await self.output.nodeCount)")
+            print("Number of edges: \(try await self.output.edgeCount)")
             return
         }
         #endif
