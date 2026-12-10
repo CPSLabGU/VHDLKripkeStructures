@@ -1,0 +1,98 @@
+import CSQLite
+import Foundation
+import VHDLKripkeStructures
+
+/// Indexed keyset pagination without whole-graph collections.
+extension SQLiteStore {
+    /// Read nodes in insertion order.
+    public func nodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<Node> {
+        let page = try self.readPage(after: cursor, limit: limit, initial: false)
+        return StorePage(items: page.items.map(\.node), nextCursor: page.nextCursor)
+    }
+
+    /// Read initial nodes in insertion order.
+    public func initialNodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<Node> {
+        let page = try self.readPage(after: cursor, limit: limit, initial: true)
+        return StorePage(items: page.items.map(\.node), nextCursor: page.nextCursor)
+    }
+
+    /// Read complete adjacency lists for at most `limit` nodes, including nodes with no outgoing edges.
+    public func edges(after cursor: StoreCursor?, limit: Int) throws -> StorePage<EdgeView> {
+        let database = try self.database
+        let page = try self.readPage(after: cursor, limit: limit, initial: false)
+        return StorePage(
+            items: try page.items.map {
+                EdgeView(
+                    node: $0.node,
+                    nodeId: $0.nodeId,
+                    edges: try self.readEdges($0.nodeId, database: database)
+                )
+            },
+            nextCursor: page.nextCursor
+        )
+    }
+
+    /// Read a page and one lightweight lookahead row to determine whether to continue.
+    private func readPage(
+        after cursor: StoreCursor?,
+        limit: Int,
+        initial: Bool
+    ) throws -> StorePage<EdgeView> {
+        guard limit > 0 else {
+            throw StorageError.invalidInput(message: "Limit must be positive.")
+        }
+        let database = try self.database
+        let sequence = try cursor.map { try self.sequence($0, initial: initial, database: database) } ?? 0
+        let predicate = initial ? "initial = 1 AND " : ""
+        return try database.statement(
+            "SELECT sequence, id, payload FROM nodes WHERE " + predicate
+                + "sequence > ? ORDER BY sequence LIMIT ?",
+            [.integer(sequence), .integer(Int64(limit))]
+        ) { statement in
+            var items: [EdgeView] = []
+            var lastSequence = sequence
+            while try database.next(statement) {
+                lastSequence = sqlite3_column_int64(statement, 0)
+                items.append(
+                    EdgeView(
+                        node: try self.decoder.decode(Node.self, from: database.data(statement, column: 2)),
+                        nodeId: try database.uuid(statement, column: 1),
+                        edges: []
+                    )
+                )
+            }
+            let more = try database.statement(
+                "SELECT 1 FROM nodes WHERE " + predicate + "sequence > ? LIMIT 1",
+                [.integer(lastSequence)]
+            ) { try database.next($0) }
+            return StorePage(items: items, nextCursor: more ? self.cursor(lastSequence) : nil)
+        }
+    }
+
+    /// Decode and validate the last returned row's sequence number.
+    private func sequence(
+        _ cursor: StoreCursor,
+        initial: Bool,
+        database: SQLiteConnection
+    ) throws -> Int64 {
+        guard cursor.token.count == MemoryLayout<Int64>.size else {
+            throw StorageError.invalidInput(message: "Malformed SQLite cursor.")
+        }
+        let sequence = cursor.token.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(as: Int64.self)) }
+        let predicate = initial ? " AND initial = 1" : ""
+        let exists = try database.statement(
+            "SELECT 1 FROM nodes WHERE sequence = ?" + predicate,
+            [.integer(sequence)]
+        ) { try database.next($0) }
+        guard sequence > 0, exists else {
+            throw StorageError.invalidInput(message: "Cursor points to non-existent data.")
+        }
+        return sequence
+    }
+
+    /// Encode a stable, architecture-independent sequence cursor.
+    private func cursor(_ sequence: Int64) -> StoreCursor {
+        var value = sequence.littleEndian
+        return StoreCursor(token: withUnsafeBytes(of: &value) { Data($0) })
+    }
+}

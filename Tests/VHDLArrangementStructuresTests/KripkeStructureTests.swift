@@ -83,6 +83,25 @@ struct KripkeStructureTests {
         }
     }
 
+    /// Verify SQLite-backed traversal and materialization preserve the arrangement graph.
+    @Test("SQLite stores preserve arrangement graph results.")
+    func testSQLiteStoreArrangement() async throws {
+        let engines: [Engine] = Engine.default == .CPU ? [.CPU] : [.CPU, .default]
+        for engine in engines {
+            let store = try SQLiteStore()
+            let actual = try await KripkeStructure(
+                arrangement: .pingPongQuickTimerArrangement,
+                kripkeStructures: [.pingPong(): .pingPong, .quickTimer(): .quickTimer],
+                engine: engine,
+                store: store
+            )
+            expectSameGraph(actual, .combinedStructure)
+            let stored = try await KripkeStructure(store: store, pageSize: 1)
+            expectSameGraph(stored, actual)
+            await store.close()
+        }
+    }
+
     /// Verify a stored graph can be materialized a page at a time.
     @Test("Kripke structures can be loaded from a store.")
     func testKripkeStructureFromStore() async throws {

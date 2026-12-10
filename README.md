@@ -19,6 +19,36 @@ Machines ([LLFSMs](https://github.com/mipalgu/VHDLMachines)).
 
 ## Using this Package
 
+### SQLite Storage
+
+`VHDLKripkeStructureStorage` provides an actor-isolated `SQLiteStore`. Install SQLite development
+headers (`libsqlite3-dev` on Ubuntu or `sqlite3` with Homebrew) for the `CSQLite` system-library target.
+Other platforms must supply a compatible SQLite library and headers.
+
+```swift
+import Foundation
+import VHDLKripkeStructureStorage
+
+let store = try SQLiteStore(fileURL: URL(fileURLWithPath: "graph.sqlite"))
+let sourceID = try await store.addNode(node: source)
+let targetIDs = try await store.addEdges(node: sourceID, edges: outgoingEdges)
+try await store.writeJSONLines(to: URL(fileURLWithPath: "graph.jsonl"))
+await store.close()
+```
+
+Opening starts with an empty graph by default. Use `reset: false` to reopen a completed graph with
+its UUIDs, edges, and initial markers intact. Only databases created by `SQLiteStore` are accepted;
+unrelated SQLite databases are not overwritten. A nil `fileURL` creates an ephemeral SQLite database
+in memory. Edge insertion automatically registers missing targets and returns their UUIDs in input order.
+Bulk writes are transactional, and edge pages contain complete adjacency lists.
+
+Disk-backed storage does not retain a whole-graph node cache. Indexed-vector identities use a coarse
+lookup key followed by exact node equality, so workloads dominated by indexed expressions can have slower
+lookups. Passing the store to arrangement construction still materializes the returned `KripkeStructure`
+in memory; GPU exploration also retains its compact traversal data.
+
+### Package Dependency
+
 To include this package in your `Swift` projects, place it as a dependency within your package manifest.
 
 ```swift

@@ -1,0 +1,50 @@
+import Foundation
+import VHDLKripkeStructures
+import VHDLParsing
+
+/// Persistent lookup keys independent of Swift's randomized Hasher and dictionary order.
+extension SQLiteStore {
+    /// Encode normalized fields into an unambiguous, ordered key.
+    func key(_ node: Node) throws -> Data {
+        var fields = [
+            node.type == .read ? "read" : "write",
+            node.currentState.rawValue.lowercased(),
+            node.executeOnEntry ? "true" : "false",
+            node.nextState.rawValue.lowercased(),
+        ]
+        for (name, literal) in node.properties.sorted(by: { $0.key < $1.key }) {
+            fields.append(name.rawValue.lowercased())
+            fields.append(self.literalKey(literal))
+        }
+        return try self.encoder.encode(fields)
+    }
+
+    /// Scalar and simple vector keys; indexed expressions are confirmed by full value equality.
+    private func literalKey(_ literal: SignalLiteral) -> String {
+        switch literal {
+        case .bit(let value):
+            return "bit:" + value.rawValue
+        case .boolean(let value):
+            return value ? "boolean:true" : "boolean:false"
+        case .decimal(let value):
+            return "decimal:" + (value == 0 ? "0" : String(value))
+        case .integer(let value):
+            return "integer:" + String(value)
+        case .logic(let value):
+            return "logic:" + value.rawValue
+        case .vector(let value):
+            switch value {
+            case .bits:
+                return "bits:" + value.rawValue.lowercased()
+            case .logics:
+                return "logics:" + value.rawValue.lowercased()
+            case .hexademical:
+                return "hex:" + value.rawValue.lowercased()
+            case .octal:
+                return "octal:" + value.rawValue.lowercased()
+            case .indexed:
+                return "indexed"
+            }
+        }
+    }
+}

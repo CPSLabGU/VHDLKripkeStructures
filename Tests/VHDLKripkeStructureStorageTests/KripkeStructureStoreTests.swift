@@ -9,11 +9,16 @@ private enum StoreBackend: String, CaseIterable, Sendable {
     /// The in-memory implementation of the storage contract.
     case inMemory
 
+    /// The SQLite implementation of the storage contract.
+    case sqlite
+
     /// Create a fresh instance of this backend.
     func makeStore() async throws -> any KripkeStructureStore {
         switch self {
         case .inMemory:
             return InMemoryStore()
+        case .sqlite:
+            return try SQLiteStore()
         }
     }
 }

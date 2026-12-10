@@ -1,0 +1,315 @@
+import CSQLite
+import Foundation
+import VHDLKripkeStructures
+
+/// A disk-backed graph store with atomic writes and bounded, indexed reads.
+public actor SQLiteStore: KripkeStructureStore {
+    /// The connection, absent after explicit closure.
+    private var connection: SQLiteConnection?
+    /// The encoder used for model payloads and deterministic lookup keys.
+    let encoder: JSONEncoder
+    /// The decoder used for stored model payloads.
+    let decoder: JSONDecoder
+
+    /// Open a SQLite store, starting with an empty graph unless requested otherwise.
+    ///
+    /// A nil URL creates an ephemeral SQLite database in memory. Existing files must be databases
+    /// created by this store. Opening does not resume arrangement traversal.
+    /// - Parameters:
+    ///   - fileURL: The database file URL, or nil for an in-memory SQLite database.
+    ///   - reset: Whether to clear an existing graph when opening the database.
+    public init(fileURL: URL? = nil, reset: Bool = true) throws {
+        if let fileURL, !fileURL.isFileURL {
+            throw StorageError.invalidInput(message: "A file URL is required.")
+        }
+        let database = try SQLiteConnection(path: fileURL?.path ?? ":memory:")
+        try Self.configure(database, reset: reset)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "+Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "+Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        self.encoder = encoder
+        self.decoder = decoder
+        self.connection = database
+    }
+
+    /// Close the database and release its prepared statements. Repeated closure is harmless.
+    public func close() {
+        self.connection = nil
+    }
+
+    /// Intern a node by value and return its UUID.
+    public func addNode(node: Node) throws -> UUID {
+        let database = try self.database
+        return try database.transaction { try self.intern(node, database: database) }
+    }
+
+    /// Insert a node with an unused, caller-supplied UUID.
+    public func addNode(node: Node, withID id: UUID) throws {
+        let database = try self.database
+        try database.transaction {
+            guard try self.lookup(node, database: database) == nil,
+                try !self.contains(id, database: database)
+            else {
+                throw StorageError.invalidInput(message: "Node or UUID already exists in storage.")
+            }
+            try self.insert(node, id: id, database: database)
+        }
+    }
+
+    /// Atomically intern nodes, preserving input order and repeated values.
+    public func addNodes(nodes: [Node]) throws -> [UUID] {
+        let database = try self.database
+        return try database.transaction {
+            try nodes.map { try self.intern($0, database: database) }
+        }
+    }
+
+    /// Atomically register source nodes and their edges, returning source IDs in input order.
+    public func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) throws -> [UUID] {
+        guard nodes.count == edges.count, Set(nodes).count == nodes.count else {
+            throw StorageError.invalidInput(message: "Source nodes must be unique and match the edge arrays.")
+        }
+        let database = try self.database
+        return try database.transaction {
+            let ids = try nodes.map { try self.intern($0, database: database) }
+            for (id, edgeList) in zip(ids, edges) {
+                _ = try self.insertEdges(edgeList, source: id, database: database)
+            }
+            return ids
+        }
+    }
+
+    /// Append distinct edges, interning targets and returning one UUID per input edge.
+    public func addEdges(node: UUID, edges: [Edge]) throws -> [UUID] {
+        let database = try self.database
+        return try database.transaction {
+            try self.require(node, database: database)
+            return try self.insertEdges(edges, source: node, database: database)
+        }
+    }
+
+    /// Atomically append edges, preserving the grouping and order of target IDs.
+    public func addEdges(nodes: [UUID], edges: [[Edge]]) throws -> [[UUID]] {
+        guard nodes.count == edges.count, Set(nodes).count == nodes.count else {
+            throw StorageError.invalidInput(message: "Source IDs must be unique and match the edge arrays.")
+        }
+        let database = try self.database
+        return try database.transaction {
+            for id in nodes { try self.require(id, database: database) }
+            return try zip(nodes, edges)
+                .map {
+                    try self.insertEdges($0.1, source: $0.0, database: database)
+                }
+        }
+    }
+
+    /// Read a complete, unordered adjacency list; an unknown source has no edges.
+    public func edges(node: UUID) throws -> [Edge] {
+        try self.readEdges(node, database: self.database)
+    }
+
+    /// Read adjacency lists in requested source order.
+    public func edges(nodes: [UUID]) throws -> [[Edge]] {
+        let database = try self.database
+        return try nodes.map { try self.readEdges($0, database: database) }
+    }
+
+    /// Test node membership using value equality.
+    public func exists(node: Node) throws -> Bool {
+        try self.lookup(node, database: self.database) != nil
+    }
+
+    /// Find the UUID of a value-equal node.
+    public func id(node: Node) throws -> UUID? {
+        try self.lookup(node, database: self.database)
+    }
+
+    /// Look up UUIDs in requested node order.
+    public func ids(nodes: [Node]) throws -> [UUID?] {
+        let database = try self.database
+        return try nodes.map { try self.lookup($0, database: database) }
+    }
+
+    /// Retrieve nodes in requested UUID order, rejecting missing IDs.
+    public func nodes(ids: [UUID]) throws -> [Node] {
+        let database = try self.database
+        return try ids.map { id in
+            try database.statement("SELECT payload FROM nodes WHERE id = ?", [.text(id.uuidString)]) {
+                guard try database.next($0) else {
+                    throw StorageError.invalidInput(message: "Node does not exist in storage.")
+                }
+                return try self.decoder.decode(Node.self, from: database.data($0, column: 0))
+            }
+        }
+    }
+
+    /// Check whether a registered node is initial.
+    public func isInitial(node: UUID) throws -> Bool {
+        let database = try self.database
+        return try database.statement("SELECT initial FROM nodes WHERE id = ?", [.text(node.uuidString)]) {
+            guard try database.next($0) else {
+                throw StorageError.invalidInput(message: "Node does not exist in storage.")
+            }
+            return sqlite3_column_int64($0, 0) != 0
+        }
+    }
+
+    /// Idempotently mark a registered node initial.
+    public func makeInitial(node: UUID) throws {
+        try self.makeInitial(nodes: [node])
+    }
+
+    /// Atomically mark registered nodes initial.
+    public func makeInitial(nodes: [UUID]) throws {
+        let database = try self.database
+        try database.transaction {
+            for id in nodes { try self.require(id, database: database) }
+            for id in nodes {
+                try database.execute("UPDATE nodes SET initial = 1 WHERE id = ?", [.text(id.uuidString)])
+            }
+        }
+    }
+
+    /// Clear all graph data atomically without removing the database schema.
+    public func reset() throws {
+        let database = try self.database
+        try database.transaction { try database.execute("DELETE FROM nodes") }
+    }
+
+    /// Obtain the open connection, rejecting operations after closure.
+    var database: SQLiteConnection {
+        get throws {
+            guard let connection else {
+                throw StorageError.invalidInput(message: "SQLite store is closed.")
+            }
+            return connection
+        }
+    }
+
+    /// Stream lookup candidates from the index and confirm exact model equality.
+    private func lookup(_ node: Node, database: SQLiteConnection) throws -> UUID? {
+        try database.statement("SELECT id, payload FROM nodes WHERE identity = ?", [.blob(self.key(node))]) {
+            while try database.next($0) {
+                let candidate = try self.decoder.decode(Node.self, from: database.data($0, column: 1))
+                if candidate == node { return try database.uuid($0, column: 0) }
+            }
+            return nil
+        }
+    }
+
+    /// Intern a node within the current transaction.
+    private func intern(_ node: Node, database: SQLiteConnection) throws -> UUID {
+        if let id = try self.lookup(node, database: database) { return id }
+        let id = UUID()
+        try self.insert(node, id: id, database: database)
+        return id
+    }
+
+    /// Store a node's original payload and indexed identity.
+    private func insert(_ node: Node, id: UUID, database: SQLiteConnection) throws {
+        try database.execute(
+            "INSERT INTO nodes(id, identity, payload) VALUES (?, ?, ?)",
+            [.text(id.uuidString), .blob(self.key(node)), .blob(self.encoder.encode(node))]
+        )
+    }
+
+    /// Append unique edges using UUID references rather than nested target payloads.
+    private func insertEdges(_ edges: [Edge], source: UUID, database: SQLiteConnection) throws -> [UUID] {
+        try edges.map { edge in
+            let target = try self.intern(edge.target, database: database)
+            try database.execute(
+                "INSERT INTO edges(source, target, cost) VALUES (?, ?, ?) "
+                    + "ON CONFLICT(source, target, cost) DO NOTHING",
+                [.text(source.uuidString), .text(target.uuidString), .blob(self.encoder.encode(edge.cost))]
+            )
+            return target
+        }
+    }
+
+    /// Read targets through the node table, decoding one complete source list.
+    func readEdges(_ source: UUID, database: SQLiteConnection) throws -> [Edge] {
+        try database.statement(
+            "SELECT nodes.payload, edges.cost FROM edges JOIN nodes ON nodes.id = edges.target "
+                + "WHERE edges.source = ?",
+            [.text(source.uuidString)]
+        ) { statement in
+            var result: [Edge] = []
+            while try database.next(statement) {
+                result.append(
+                    Edge(
+                        target: try self.decoder.decode(Node.self, from: database.data(statement, column: 0)),
+                        cost: try self.decoder.decode(Cost.self, from: database.data(statement, column: 1))
+                    )
+                )
+            }
+            return result
+        }
+    }
+
+    /// Test UUID membership using the unique ID index.
+    private func contains(_ id: UUID, database: SQLiteConnection) throws -> Bool {
+        try database.statement("SELECT 1 FROM nodes WHERE id = ?", [.text(id.uuidString)]) {
+            try database.next($0)
+        }
+    }
+
+    /// Validate an edge source or initial-node reference before mutation.
+    private func require(_ id: UUID, database: SQLiteConnection) throws {
+        guard try self.contains(id, database: database) else {
+            throw StorageError.invalidInput(message: "Node does not exist in storage.")
+        }
+    }
+
+    /// Validate ownership and schema version before creating or resetting a database.
+    private static func configure(_ database: SQLiteConnection, reset: Bool) throws {
+        let application = try database.statement("PRAGMA application_id") {
+            _ = try database.next($0)
+            return sqlite3_column_int64($0, 0)
+        }
+        let version = try database.statement("PRAGMA user_version") {
+            _ = try database.next($0)
+            return sqlite3_column_int64($0, 0)
+        }
+        if application == 0, version == 0 {
+            let occupied = try database.statement(
+                "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
+            ) { try database.next($0) }
+            guard !occupied else {
+                throw StorageError.invalidInput(message: "The file is not a SQLiteStore database.")
+            }
+            try database.transaction { try Self.createSchema(database) }
+        } else if application != 1_263_752_241 || version != 1 {
+            throw StorageError.corruptedStore(message: "Unsupported SQLiteStore database schema.")
+        }
+        try database.execute("SELECT sequence, id, identity, payload, initial FROM nodes LIMIT 0")
+        try database.execute("SELECT source, target, cost FROM edges LIMIT 0")
+        if reset { try database.transaction { try database.execute("DELETE FROM nodes") } }
+    }
+
+    /// Create the versioned graph tables and their bounded-read indexes.
+    private static func createSchema(_ database: SQLiteConnection) throws {
+        try database.execute(
+            "CREATE TABLE nodes(sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, "
+                + "identity BLOB NOT NULL, payload BLOB NOT NULL, initial INTEGER NOT NULL DEFAULT 0)"
+        )
+        try database.execute("CREATE INDEX node_identity ON nodes(identity)")
+        try database.execute("CREATE INDEX initial_nodes ON nodes(initial, sequence)")
+        try database.execute(
+            "CREATE TABLE edges(source TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, "
+                + "target TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, cost BLOB NOT NULL, "
+                + "PRIMARY KEY(source, target, cost)) WITHOUT ROWID"
+        )
+        try database.execute("PRAGMA application_id = 1263752241")
+        try database.execute("PRAGMA user_version = 1")
+    }
+}
