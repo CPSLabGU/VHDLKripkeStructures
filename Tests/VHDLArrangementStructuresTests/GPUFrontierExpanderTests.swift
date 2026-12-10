@@ -10,10 +10,10 @@ import VHDLParsing
 @Suite
 struct GPUFrontierExpanderTests {
 
-    /// The store-backed expander writes bounded batches without collecting a complete exploration.
-    @Test("GPU store exploration streams multiple batches into the output.")
+    /// GPU output is retained until completion or a deliberately constrained cache must spill.
+    @Test("GPU output dumps at completion or under cache pressure.", arguments: [1 << 20, 8])
     @MainActor
-    func testStoreStreaming() async throws {
+    func testStoreStreaming(cacheBudget: Int) async throws {
         let arrangement = Arrangement.pingPongArrangement
         let component = InMemoryStore()
         try await component.load(structure: .pingPongSingle)
@@ -41,13 +41,28 @@ struct GPUFrontierExpanderTests {
             output: output
         )
         var batches = 0
-        try await expander.exploreStreaming(initialKeys: keys, isolation: MainActor.shared) { batch in
+        var spilledBeforeCompletion = false
+        var lastProcessed = 0
+        try await expander.exploreStreaming(
+            initialKeys: keys,
+            isolation: MainActor.shared,
+            outputCacheBudget: cacheBudget,
+            progress: { _, processed in lastProcessed = processed }
+        ) { batch in
             batches += 1
-            #expect(batch.sources.count <= 128)
-            #expect(batch.targets.count <= 8192)
+            spilledBeforeCompletion = spilledBeforeCompletion || batch.pendingCount > 0
+            #expect(batch.sources.count <= 4096)
+            #expect(batch.targets.count <= 32768)
             try await sink.write(batch)
         }
-        #expect(batches > 1)
+        #expect(lastProcessed > 0)
+        if cacheBudget == 8 {
+            #expect(batches > 1)
+            #expect(spilledBeforeCompletion)
+        } else {
+            #expect(batches == 1)
+            #expect(!spilledBeforeCompletion)
+        }
         for node in initial {
             let combined = Node(
                 node: CombinedNode(nodes: [node], instances: [.pingPong()]),

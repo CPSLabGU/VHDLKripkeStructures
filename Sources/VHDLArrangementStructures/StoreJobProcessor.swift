@@ -87,7 +87,12 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
         self.progress.report(pending: pending.count, inFlight: 0, processed: 0, force: true)
         #if canImport(Metal)
         if engine != .CPU, try await self.expandGPU(pending: pending) {
-            self.progress.report(pending: 0, inFlight: 0, processed: pending.count, force: true)
+            self.progress.report(
+                pending: 0,
+                inFlight: 0,
+                processed: self.progress.processedCount,
+                force: true
+            )
             self.progress.finish()
             print("...Done!")
             return

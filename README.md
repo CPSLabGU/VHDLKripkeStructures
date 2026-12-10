@@ -67,14 +67,20 @@ await output.close()
 ```
 
 The original `KripkeStructure` arrangement initializers and their in-memory folding algorithm remain
-available and unchanged. The native store path uses component point reads on CPU and streams GPU output
-in complete source batches. Unsupported GPU preparation falls back to store-based CPU folding.
+available and unchanged. The native store path uses component point reads on CPU. GPU execution retains
+packed output in dynamically growing Metal buffers and only spills when the device working-set budget,
+buffer limits, or allocations require it. The default budget leaves a quarter of the device's recommended
+working set as headroom for traversal growth. Remaining output is dumped after exploration completes.
+The dump decodes complete source lists in bounded batches rather than creating a whole CPU graph.
+Unsupported GPU preparation falls back to store-based CPU folding.
 
 Component stores must stay immutable and must not share physical storage with the output, even through
 different SQLite connections or wrappers. The output requires exclusive access and is reset before
 folding. Errors or cancellation can leave a partial output graph. Pending component UUID tuples and
 visited output UUIDs remain in RAM; GPU exploration also retains packed component tables and visited keys.
-One high-degree source still requires its complete adjacency list in memory. No constant-memory or
+On Apple silicon, Metal shared buffers use unified memory and contribute to resident memory; GPU caching
+is not separate free memory. One high-degree source still requires its complete adjacency list in memory.
+No constant-memory or
 runtime improvement is implied; benchmark the native store path with your workload.
 
 ### Package Dependency

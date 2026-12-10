@@ -143,6 +143,45 @@ struct KripkeStructureTests {
         #expect(try await output.id(node: node) == id)
     }
 
+    /// Packed-output capacity respects available memory, buffer limits, and replacement allocation peaks.
+    @Test("GPU output cache grows within device resource limits.")
+    func testStoreGPUCacheCapacity() {
+        let empty = StoreGPUCacheCapacity()
+        #expect(
+            empty.growing(sources: 2, targets: 4, availableBytes: 24, maxBufferLength: 64)
+                == StoreGPUCacheCapacity(sources: 2, targets: 4)
+        )
+        #expect(empty.growing(sources: 2, targets: 4, availableBytes: 23, maxBufferLength: 64) == nil)
+        let allocated = StoreGPUCacheCapacity(sources: 2, targets: 4)
+        #expect(
+            allocated.growing(sources: 2, targets: 4, availableBytes: 0, maxBufferLength: 64) == allocated
+        )
+        #expect(
+            allocated.growing(sources: 3, targets: 5, availableBytes: 48, maxBufferLength: 64)
+                == StoreGPUCacheCapacity(sources: 4, targets: 8)
+        )
+        #expect(allocated.growing(sources: 3, targets: 5, availableBytes: 47, maxBufferLength: 64) == nil)
+        #expect(empty.growing(sources: 17, targets: 1, availableBytes: 1024, maxBufferLength: 64) == nil)
+        #expect(empty.growing(sources: -1, targets: 1, availableBytes: 1024, maxBufferLength: 64) == nil)
+        let large = StoreGPUCacheCapacity(sources: Int.max / 8, targets: Int.max / 8)
+        #expect(
+            large.growing(
+                sources: Int.max / 4,
+                targets: Int.max / 4,
+                availableBytes: Int.max,
+                maxBufferLength: Int.max
+            ) == nil
+        )
+        #expect(
+            large.growing(
+                sources: Int.max / 4,
+                targets: Int.max / 8,
+                availableBytes: Int.max,
+                maxBufferLength: Int.max
+            ) != nil
+        )
+    }
+
     /// Verify a stored graph can be materialized a page at a time.
     @Test("Store-only CPU construction matches the legacy graph and leaves inputs unchanged.")
     func testStoreOnlyCPUArrangement() async throws {

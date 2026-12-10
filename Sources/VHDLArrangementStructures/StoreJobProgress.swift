@@ -2,6 +2,8 @@ import Foundation
 
 /// Throttles traversal progress output and tracks short-term queue deltas.
 struct StoreJobProgress {
+    /// Most recent processed count, including updates suppressed by throttling.
+    private(set) var processedCount = 0
     /// Recent changes in queued and in-flight work.
     private var deltas = JobDeltaStore()
     /// Most recent update time.
@@ -15,6 +17,7 @@ struct StoreJobProgress {
 
     /// Print pending, in-flight, and processed counts at most ten times per second.
     mutating func report(pending: Int, inFlight: Int, processed: Int, force: Bool = false) {
+        self.processedCount = processed
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - self.lastUpdate >= 0.1 else { return }
         self.lastUpdate = now

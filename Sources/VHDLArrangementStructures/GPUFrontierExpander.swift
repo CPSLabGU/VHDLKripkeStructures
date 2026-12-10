@@ -997,12 +997,17 @@ final class GPUFrontierExpander {
         self.candProbe = candProbe
     }
 
-    /// Explore and await each copied batch before GPU buffers can be reused.
+    /// Retain packed output in GPU buffers until resource pressure or exploration completion.
     func exploreStreaming(
         initialKeys: [UInt64],
         isolation: isolated (any Actor)? = #isolation,
+        outputCacheBudget: Int? = nil,
+        progress: (Int, Int) async -> Void = { _, _ in },
         sink: (StoreBatch) async throws -> Void
     ) async throws {
+        if let outputCacheBudget, outputCacheBudget < 0 {
+            throw StorageError.invalidInput(message: "GPU output cache budget cannot be negative.")
+        }
         self.counter.contents().storeBytes(of: 0, as: UInt32.self)
         memset(self.tableId.contents(), 0xFF, self.tableCapacity * 4)
         memset(self.claim.contents(), 0xFF, self.tableCapacity * 4)
@@ -1023,16 +1028,135 @@ final class GPUFrontierExpander {
             offset += count
         }
         let instanceCount = self.instances.count
-        let chunkLimit = max(1, min(128, Self.scratchElements / (instanceCount * self.maxEdges)))
-        let scratch = self.makeBuffer(length: chunkLimit * instanceCount * self.maxEdges * 4)
-        let counts = self.makeBuffer(length: chunkLimit * instanceCount * 4)
-        let totals = self.makeBuffer(length: chunkLimit * 4)
-        let offsets = self.makeBuffer(length: (chunkLimit + 1) * 4)
+        let chunkLimit = max(1, min(1 << 20, Self.scratchElements / (instanceCount * self.maxEdges)))
+        var chunkCapacity = max(1, min(chunkLimit, self.nodeCount))
+        var scratch = self.makeBuffer(length: chunkCapacity * instanceCount * self.maxEdges * 4)
+        var counts = self.makeBuffer(length: chunkCapacity * instanceCount * 4)
+        var totals = self.makeBuffer(length: chunkCapacity * 4)
+        var offsets = self.makeBuffer(length: (chunkCapacity + 1) * 4)
+        let recommended = Int(min(UInt64(Int.max), self.device.recommendedMaxWorkingSetSize))
+        let workingLimit = recommended - recommended / 4
+        var capacity = StoreGPUCacheCapacity()
+        var cachedCounts: MTLBuffer?
+        var cachedTargets: MTLBuffer?
+        var cachedSources = 0
+        var cachedEdges = 0
+        var firstCachedSource = 0
+        var explored = 0
+
+        func dump(
+            firstSource: Int,
+            sourceCount: Int,
+            countPointer: UnsafeMutablePointer<UInt32>,
+            targetPointer: UnsafeMutablePointer<UInt32>,
+            isolation: isolated (any Actor)? = #isolation
+        ) async throws {
+            var sourceOffset = 0
+            var targetOffset = 0
+            while sourceOffset < sourceCount {
+                try Task.checkCancellation()
+                var end = sourceOffset
+                var edges = 0
+                while end < sourceCount, end - sourceOffset < 4096,
+                    end == sourceOffset || edges + Int(countPointer[end]) <= 32768
+                {
+                    edges += Int(countPointer[end])
+                    end += 1
+                }
+                let keys = self.nodeKeys.contents().bindMemory(to: UInt64.self, capacity: self.nodeCount)
+                let batch = StoreBatch(
+                    sources: Array(
+                        UnsafeBufferPointer(
+                            start: keys + firstSource + sourceOffset,
+                            count: end - sourceOffset
+                        )
+                    ),
+                    counts: Array(
+                        UnsafeBufferPointer(start: countPointer + sourceOffset, count: end - sourceOffset)
+                    ),
+                    targets: (0..<edges).map { keys[Int(targetPointer[targetOffset + $0])] },
+                    pendingCount: self.nodeCount - explored,
+                    processedCount: explored
+                )
+                try await sink(batch)
+                sourceOffset = end
+                targetOffset += edges
+            }
+        }
+
+        func flush(isolation: isolated (any Actor)? = #isolation) async throws {
+            guard cachedSources > 0, let counts = cachedCounts, let targets = cachedTargets else { return }
+            try await dump(
+                firstSource: firstCachedSource,
+                sourceCount: cachedSources,
+                countPointer: counts.contents().bindMemory(to: UInt32.self, capacity: cachedSources),
+                targetPointer: targets.contents().bindMemory(to: UInt32.self, capacity: cachedEdges),
+                isolation: isolation
+            )
+            cachedSources = 0
+            cachedEdges = 0
+            cachedCounts = nil
+            cachedTargets = nil
+            capacity = StoreGPUCacheCapacity()
+        }
+
+        func reserve(sources: Int, targets: Int) -> Bool {
+            let allocated = self.device.currentAllocatedSize
+            var available = max(0, workingLimit - allocated)
+            if let outputCacheBudget {
+                let retained = (capacity.sources + capacity.targets) * MemoryLayout<UInt32>.stride
+                available = min(available, max(0, outputCacheBudget - retained))
+            }
+            guard
+                let next = capacity.growing(
+                    sources: sources,
+                    targets: targets,
+                    availableBytes: available,
+                    maxBufferLength: self.device.maxBufferLength
+                )
+            else { return false }
+            var newCounts = cachedCounts
+            var newTargets = cachedTargets
+            if next.sources != capacity.sources {
+                guard
+                    let buffer = self.device.makeBuffer(length: next.sources * 4, options: .storageModeShared)
+                else {
+                    return false
+                }
+                if let previous = cachedCounts {
+                    memcpy(buffer.contents(), previous.contents(), cachedSources * 4)
+                }
+                newCounts = buffer
+            }
+            if next.targets != capacity.targets {
+                guard
+                    let buffer = self.device.makeBuffer(length: next.targets * 4, options: .storageModeShared)
+                else {
+                    return false
+                }
+                if let previous = cachedTargets {
+                    memcpy(buffer.contents(), previous.contents(), cachedEdges * 4)
+                }
+                newTargets = buffer
+            }
+            cachedCounts = newCounts
+            cachedTargets = newTargets
+            capacity = next
+            return true
+        }
         var config = self.config
         var processed = 0
         while processed < self.nodeCount {
             try Task.checkCancellation()
             let chunk = min(chunkLimit, self.nodeCount - processed)
+            if chunk > chunkCapacity {
+                if self.device.currentAllocatedSize >= workingLimit { try await flush(isolation: isolation) }
+                chunkCapacity = min(chunkLimit, max(chunk, chunkCapacity * 2))
+                scratch = self.makeBuffer(length: chunkCapacity * instanceCount * self.maxEdges * 4)
+                counts = self.makeBuffer(length: chunkCapacity * instanceCount * 4)
+                totals = self.makeBuffer(length: chunkCapacity * 4)
+                offsets = self.makeBuffer(length: (chunkCapacity + 1) * 4)
+            }
             self.errors.contents().storeBytes(of: 0, as: UInt32.self)
             var chunkParams = SIMD2<UInt32>(UInt32(processed), UInt32(chunk))
             self.run { encoder in
@@ -1064,9 +1188,7 @@ final class GPUFrontierExpander {
                 var end = start
                 var cumulative = 0
                 offsetPointer[0] = 0
-                while end < chunk, cumulative + Int(total[end]) <= Self.candidateCapacity,
-                    end == start || cumulative + Int(total[end]) <= 8192
-                {
+                while end < chunk, cumulative + Int(total[end]) <= Self.candidateCapacity {
                     cumulative += Int(total[end])
                     offsetPointer[end - start + 1] = UInt32(cumulative)
                     end += 1
@@ -1074,6 +1196,7 @@ final class GPUFrontierExpander {
                 guard end > start else {
                     throw StorageError.invalidInput(message: "A source exceeds the GPU successor capacity.")
                 }
+                if self.device.currentAllocatedSize >= workingLimit { try await flush(isolation: isolation) }
                 self.ensureCapacity(additional: cumulative)
                 var params = SIMD4<UInt32>(UInt32(start), UInt32(end - start), UInt32(cumulative), 0)
                 self.run { encoder in
@@ -1090,20 +1213,34 @@ final class GPUFrontierExpander {
                     self.dispatch(encoder, self.generatePipeline, cumulative)
                 }
                 self.deduplicate(count: cumulative)
-                let keys = self.nodeKeys.contents().bindMemory(to: UInt64.self, capacity: self.nodeCount)
                 let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: cumulative)
-                let batch = StoreBatch(
-                    sources: Array(UnsafeBufferPointer(start: keys + processed + start, count: end - start)),
-                    counts: Array(UnsafeBufferPointer(start: total + start, count: end - start)),
-                    targets: (0..<cumulative).map { keys[Int(dst[$0])] },
-                    pendingCount: self.nodeCount - processed - end,
-                    processedCount: processed + end
-                )
-                try await sink(batch)
+                explored = processed + end
+                if !reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative) {
+                    try await flush(isolation: isolation)
+                }
+                if reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative),
+                    let cachedCounts, let cachedTargets
+                {
+                    if cachedSources == 0 { firstCachedSource = processed + start }
+                    memcpy(cachedCounts.contents() + cachedSources * 4, total + start, (end - start) * 4)
+                    memcpy(cachedTargets.contents() + cachedEdges * 4, dst, cumulative * 4)
+                    cachedSources += end - start
+                    cachedEdges += cumulative
+                } else {
+                    try await dump(
+                        firstSource: processed + start,
+                        sourceCount: end - start,
+                        countPointer: total + start,
+                        targetPointer: dst,
+                        isolation: isolation
+                    )
+                }
+                await progress(self.nodeCount - explored, explored)
                 start = end
             }
             processed += chunk
         }
+        try await flush(isolation: isolation)
     }
 }
 #endif
