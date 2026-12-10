@@ -95,8 +95,12 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
             )
             self.progress.finish()
             print("...Done!")
-            print("Number of nodes: \(try await self.output.nodeCount)")
-            print("Number of edges: \(try await self.output.edgeCount)")
+            let nodesCount = try await self.output.nodeCount
+            let edgesCount = try await self.output.edgeCount
+            print("Number of nodes: \(nodesCount)")
+            print("Number of edges: \(edgesCount)")
+            print("Number of initial nodes: \(try await self.output.initialNodeCount)")
+            print("Cyclomatic complexity: \(edgesCount - nodesCount + 2)")
             return
         }
         #endif
