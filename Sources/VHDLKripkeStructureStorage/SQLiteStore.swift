@@ -164,6 +164,30 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
+    /// Atomically merge a graph, preserving existing UUIDs, edges, and initial markers.
+    public func load(structure: KripkeStructure) throws {
+        let database = try self.database
+        try database.transaction {
+            for node in structure.nodes {
+                let id = try self.intern(node, database: database)
+                if structure.initialStates.contains(node) {
+                    try database.execute("UPDATE nodes SET initial = 1 WHERE id = ?", [.text(id.uuidString)])
+                }
+            }
+            for source in structure.edges.keys {
+                guard try self.lookup(source, database: database) != nil else {
+                    throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
+                }
+            }
+            for (source, edges) in structure.edges {
+                guard let id = try self.lookup(source, database: database) else {
+                    throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
+                }
+                _ = try self.insertEdges(edges, source: id, database: database)
+            }
+        }
+    }
+
     /// Idempotently mark a registered node initial.
     public func makeInitial(node: UUID) throws {
         try self.makeInitial(nodes: [node])

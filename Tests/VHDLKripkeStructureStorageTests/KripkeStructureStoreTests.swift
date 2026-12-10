@@ -348,6 +348,86 @@ struct KripkeStructureStoreTests {
         #expect(Set(actual) == Set(expected))
     }
 
+    /// Verify loading merges data, preserves UUIDs, and deduplicates repeated nodes and edges.
+    @Test("Load merges graph data and preserves identities.", arguments: StoreBackend.allCases)
+    fileprivate func testLoadStructure(backend: StoreBackend) async throws {
+        let store = try await backend.makeStore()
+        let original = try makeNode(0)
+        let source = try makeNode(1)
+        let target = try makeNode(2)
+        let originalID = try await store.addNode(node: original)
+        let sourceID = try await store.addNode(node: source)
+        try await store.makeInitial(node: originalID)
+        let originalEdge = makeEdge(target: original)
+        _ = try await store.addEdges(node: sourceID, edges: [originalEdge])
+        let addedEdge = makeEdge(target: target)
+        let selfEdge = makeEdge(target: target, cost: 2)
+        let structure = KripkeStructure(
+            nodes: [source, target, target],
+            edges: [source: [addedEdge, addedEdge], target: [selfEdge]],
+            initialStates: [source, target]
+        )
+        try await store.load(structure: structure)
+        let targetID = try #require(try await store.id(node: target))
+        try await store.load(structure: structure)
+        #expect(try await store.ids(nodes: [original, source, target]) == [originalID, sourceID, targetID])
+        let page = try await store.nodes(after: nil, limit: .max)
+        #expect(page.items.count == 3)
+        #expect(Set(page.items) == Set([original, source, target]))
+        #expect(Set(try await store.edges(node: sourceID)) == Set([originalEdge, addedEdge]))
+        #expect(try await store.edges(node: sourceID).count == 2)
+        #expect(try await store.edges(node: targetID) == [selfEdge])
+        let initials = try await store.initialNodes(after: nil, limit: .max)
+        #expect(initials.items.count == 3)
+        #expect(Set(initials.items) == Set([original, source, target]))
+    }
+
+    /// Verify empty loads leave both empty and populated stores unchanged.
+    @Test("Loading an empty graph does not reset the store.", arguments: StoreBackend.allCases)
+    fileprivate func testLoadEmptyStructure(backend: StoreBackend) async throws {
+        let store = try await backend.makeStore()
+        let empty = KripkeStructure(nodes: [], edges: [:], initialStates: [])
+        try await store.load(structure: empty)
+        #expect(try await store.nodes(after: nil, limit: 1).items.isEmpty)
+        let node = try makeNode(0)
+        let id = try await store.addNode(node: node)
+        let edge = makeEdge(target: node)
+        _ = try await store.addEdges(node: id, edges: [edge])
+        try await store.makeInitial(node: id)
+        try await store.load(structure: empty)
+        #expect(try await store.id(node: node) == id)
+        #expect(try await store.nodes(after: nil, limit: .max).items == [node])
+        #expect(try await store.edges(node: id) == [edge])
+        #expect(try await store.isInitial(node: id))
+    }
+
+    /// Verify malformed loads roll back new nodes, edges, and initial markers.
+    @Test("Malformed graph loads are atomic and leave the store reusable.", arguments: StoreBackend.allCases)
+    fileprivate func testLoadMalformedStructure(backend: StoreBackend) async throws {
+        let store = try await backend.makeStore()
+        let original = try makeNode(0)
+        let added = try makeNode(1)
+        let missing = try makeNode(2)
+        let originalID = try await store.addNode(node: original)
+        let originalEdge = makeEdge(target: original)
+        _ = try await store.addEdges(node: originalID, edges: [originalEdge])
+        try await store.makeInitial(node: originalID)
+        let malformed = KripkeStructure(
+            nodes: [added],
+            edges: [original: [makeEdge(target: added)], missing: [originalEdge]],
+            initialStates: [added]
+        )
+        await #expect(throws: (any Error).self) { try await store.load(structure: malformed) }
+        #expect(try await store.ids(nodes: [original, added, missing]) == [originalID, nil, nil])
+        #expect(try await store.nodes(after: nil, limit: .max).items == [original])
+        #expect(try await store.edges(node: originalID) == [originalEdge])
+        #expect(try await store.initialNodes(after: nil, limit: .max).items == [original])
+        let valid = KripkeStructure(nodes: [added], edges: [added: []], initialStates: [added])
+        try await store.load(structure: valid)
+        #expect(Set(try await store.nodes(after: nil, limit: .max).items) == Set([original, added]))
+        #expect(Set(try await store.initialNodes(after: nil, limit: .max).items) == Set([original, added]))
+    }
+
     /// Verify reset clears graph data and leaves the store reusable.
     @Test("Reset clears graph data and allows reuse.", arguments: StoreBackend.allCases)
     fileprivate func testReset(backend: StoreBackend) async throws {

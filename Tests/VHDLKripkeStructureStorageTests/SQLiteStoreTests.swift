@@ -205,6 +205,17 @@ struct SQLiteStoreTests {
         #expect(try await store.nodes(after: nil, limit: .max).items == [original])
         #expect(try await store.edges(node: originalID).isEmpty)
         #expect(try await store.isInitial(node: originalID))
+        let structure = KripkeStructure(
+            nodes: sources + targets,
+            edges: [sources[0]: [self.edge(targets[0])], sources[1]: [self.edge(targets[1])]],
+            initialStates: Set(sources)
+        )
+        await #expect(throws: SQLiteStoreError.self) {
+            try await store.load(structure: structure)
+        }
+        #expect(try await store.nodes(after: nil, limit: .max).items == [original])
+        #expect(try await store.edges(node: originalID).isEmpty)
+        #expect(try await store.initialNodes(after: nil, limit: .max).items == [original])
         await #expect(throws: SQLiteStoreError.self) {
             _ = try await store.addEdges(node: originalID, edges: targets.map { self.edge($0) })
         }
