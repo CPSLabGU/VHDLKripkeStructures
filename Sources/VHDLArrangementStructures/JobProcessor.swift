@@ -7,8 +7,6 @@ import VHDLParsing
 /// A job processor that manages the expansion of jobs and the combination of Kripke structures into a single
 /// graph.
 actor JobProcessor<Store: KripkeStructureStore> {
-    /// The graph store used to accumulate generated nodes and transitions.
-    let store: Store
 
     /// The graph changes produced by expanding a job.
     private struct JobExpansion: Sendable {
@@ -89,6 +87,9 @@ actor JobProcessor<Store: KripkeStructureStore> {
             self.init(sourceNode: sourceNode, jobs: jobs, edges: newEdges)
         }
     }
+
+    /// The graph store used to accumulate generated nodes and transitions.
+    let store: Store
 
     // swiftlint:enable function_body_length
 
