@@ -1252,13 +1252,13 @@ final class GPUFrontierExpander {
             }
         }
         print(
-            "Completely explored Kripke structures in \(exploreTime) seconds.\n"
+            "\nCompletely explored Kripke structures in \(exploreTime).\n"
                 + "Flushing buffers. This may take some time."
         )
         let elapsedTime = try await clock.measure {
             try await flush(isolation: isolation)
         }
-        print("Finished flushing buffers in \(elapsedTime) seconds.")
+        print("Finished flushing buffers in \(elapsedTime).")
     }
 }
 #endif
