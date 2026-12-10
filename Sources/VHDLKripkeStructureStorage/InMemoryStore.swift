@@ -41,16 +41,50 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Add edges to a node.
     @inlinable
-    public func addEdges(node: UUID, edges: [Edge]) async throws(StorageError) {
+    public func addEdges(node: UUID, edges: [Edge]) async throws(StorageError) -> [UUID] {
         guard self.nodes[node] != nil else {
             throw StorageError.invalidInput(message: "Adding edges to a node that doesn't exist.")
         }
+        var ids: [UUID] = []
+        var newIDs: Set<UUID> = []
+        let firstNode = self.firstNode
+        let lastNode = self.lastNode
+        do {
+            for edge in edges {
+                if let id = self.ids[edge.target]?.current {
+                    ids.append(id)
+                    continue
+                }
+                let newId = try self.performAddNode(node: edge.target)
+                ids.append(newId)
+                newIDs.insert(newId)
+            }
+        } catch {
+            newIDs.forEach {
+                if let node = self.nodes[$0] {
+                    self.ids[node] = nil
+                }
+                self.nodes[$0] = nil
+            }
+            self.firstNode = firstNode
+            self.lastNode = lastNode
+            if let lastNode = lastNode {
+                guard let lastNodeObj = self.nodes[lastNode] else {
+                    throw StorageError.corruptedStore(message: "Database is corrupted. Please reset it.")
+                }
+                self.ids[lastNodeObj]?.next = nil
+            }
+            throw error
+        }
         self.edges[node, default: []].formUnion(edges)
+        return ids
     }
+
+    // swiftlint:disable function_body_length
 
     /// Add edges to miltiple nodes.
     @inlinable
-    public func addEdges(nodes: [UUID], edges: [[Edge]]) async throws(StorageError) {
+    public func addEdges(nodes: [UUID], edges: [[Edge]]) async throws(StorageError) -> [[UUID]] {
         let nodesSet = Set(nodes)
         guard nodesSet.count == nodes.count, nodes.count == edges.count else {
             throw StorageError.invalidInput(
@@ -58,7 +92,7 @@ public actor InMemoryStore: KripkeStructureStore {
             )
         }
         guard !nodes.isEmpty else {
-            return
+            return []
         }
         guard nodesSet.isSubset(of: self.nodes.keys) else {
             let invalidNodes = nodes.filter { self.nodes[$0] == nil }
@@ -68,9 +102,47 @@ public actor InMemoryStore: KripkeStructureStore {
                     + "\n\(invalidNodes.map(\.uuidString).joined(separator: "\n"))"
             )
         }
+        var ids: [[UUID]] = []
+        var newIDs: Set<UUID> = []
+        let firstNode = self.firstNode
+        let lastNode = self.lastNode
+        do {
+            for edgeArray in edges {
+                var idSubArray: [UUID] = []
+                for edge in edgeArray {
+                    if let id = self.ids[edge.target]?.current {
+                        idSubArray.append(id)
+                        continue
+                    }
+                    let newId = try self.performAddNode(node: edge.target)
+                    idSubArray.append(newId)
+                    newIDs.insert(newId)
+                }
+                ids.append(idSubArray)
+            }
+        } catch {
+            newIDs.forEach {
+                if let node = self.nodes[$0] {
+                    self.ids[node] = nil
+                }
+                self.nodes[$0] = nil
+            }
+            self.firstNode = firstNode
+            self.lastNode = lastNode
+            if let lastNode = lastNode {
+                guard let lastNodeObj = self.nodes[lastNode] else {
+                    throw StorageError.corruptedStore(message: "Database is corrupted. Please reset it.")
+                }
+                self.ids[lastNodeObj]?.next = nil
+            }
+            throw error
+        }
         let dictionary = Dictionary(uniqueKeysWithValues: zip(nodes, edges.map { Set($0) }))
         self.edges.merge(dictionary) { $0.union($1) }
+        return ids
     }
+
+    // swiftlint:enable function_body_length
 
     /// Add or get a node to the storage.
     @inlinable

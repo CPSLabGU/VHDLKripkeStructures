@@ -6,27 +6,31 @@ public protocol KripkeStructureStore: Sendable {
 
     /// Add edges to a node.
     ///
-    /// Add the given ``edges`` to the specified ``node``. This operation appends to any existing node the new
+    /// Add the given ``edges`` to the specified ``node``. This operation appends to any existing node the
     /// new edges contained within the ``edges`` parameter. Any edge that already exists is not added to the
-    /// store.
+    /// store. This method also adds new nodes to the store if they are a target of an edge and they don't
+    /// currently exist.
     /// - Parameters:
     ///   - node: The UUID of the node to add edges to.
     ///   - edges: The edges to add to the node.
+    /// - Returns: The UUIDs of the target nodes for the added edges.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
-    func addEdges(node: UUID, edges: [Edge]) async throws
+    func addEdges(node: UUID, edges: [Edge]) async throws -> [UUID]
 
     /// Add edges to multiple nodes.
     ///
     /// Add the given ``edges`` to the specified ``nodes``. This operation appends to any existing nodes the
     /// new edges contained within the ``edges`` parameter. Any edge that already exists is not added to the
-    /// store.
+    /// store. This method also adds new nodes to the store if they are a target of an edge and they don't
+    /// currently exist.
     /// - Parameters:
     ///   - nodes: The UUIDs of the nodes to add edges to.
     ///   - edges: The edges to add to the nodes.
+    /// - Returns: The UUIDs of the target nodes for the added edges.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
-    func addEdges(nodes: [UUID], edges: [[Edge]]) async throws
+    func addEdges(nodes: [UUID], edges: [[Edge]]) async throws -> [[UUID]]
 
     /// Add a single node to the store if it doesn't exist.
     ///
