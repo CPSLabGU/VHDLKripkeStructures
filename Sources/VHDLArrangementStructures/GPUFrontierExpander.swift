@@ -1067,16 +1067,15 @@ final class GPUFrontierExpander {
     }
 
     // The full streaming pipeline is kept together to preserve its staged buffer lifecycle.
-    // swiftlint:disable:next cyclomatic_complexity
     /// Retain packed output in GPU buffers until resource pressure or exploration completion.
-    func exploreStreaming(
+    func exploreStreaming(  // swiftlint:disable:this cyclomatic_complexity
         initialKeys: [UInt64],
         isolation: isolated (any Actor)? = #isolation,
         outputCacheBudget: Int? = nil,
         cpuFrontierLimit: Int = 1024,
         progress: (Int, Int) async -> Void = { _, _ in },
         sink: (StoreBatch) async throws -> Void
-    ) async throws {
+    ) async throws {  // swiftlint:disable:this cyclomatic_complexity
         if let outputCacheBudget, outputCacheBudget < 0 {
             throw StorageError.invalidInput(message: "GPU output cache budget cannot be negative.")
         }

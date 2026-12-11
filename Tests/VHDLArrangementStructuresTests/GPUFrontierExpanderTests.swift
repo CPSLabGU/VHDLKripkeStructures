@@ -11,7 +11,7 @@ import VHDLParsing
 @Suite
 struct GPUFrontierExpanderTests {  // swiftlint:disable:this type_body_length
 
-    // swiftlint:disable:next function_body_length
+    // swiftlint:disable function_body_length
     /// CPU, GPU, and mixed frontier expansion share one visited table and produce the same graph.
     @Test("Small frontiers expand on the CPU with GPU parity.", arguments: [0, 2, Int.max])
     @MainActor
@@ -75,7 +75,6 @@ struct GPUFrontierExpanderTests {  // swiftlint:disable:this type_body_length
         }
     }
 
-    // swiftlint:disable:next function_body_length
     /// GPU output is retained until completion or a deliberately constrained cache must spill.
     @Test("GPU output dumps at completion or under cache pressure.", arguments: [1 << 20, 8])
     @MainActor
@@ -151,6 +150,8 @@ struct GPUFrontierExpanderTests {  // swiftlint:disable:this type_body_length
         }
         await output.close()
     }
+
+    // swiftlint:enable function_body_length
 
     /// GPU and CPU store-only construction preserve the established multi-machine graph.
     @Test("GPU store-only construction matches CPU and legacy folding.")

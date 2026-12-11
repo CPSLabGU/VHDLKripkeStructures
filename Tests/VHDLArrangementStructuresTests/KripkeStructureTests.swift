@@ -242,10 +242,9 @@ struct KripkeStructureTests {  // swiftlint:disable:this type_body_length
         expectSameGraph(try await KripkeStructure(store: output, pageSize: 1), expected)
     }
 
-    // swiftlint:disable:next function_body_length
     /// Verify the store-only builder handles empty initials and checks inputs before resetting output.
     @Test("GPU output writes consecutive complete batches and rejects malformed counts.")
-    func testStoreGPUOutputBatches() async throws {
+    func testStoreGPUOutputBatches() async throws {  // swiftlint:disable:this function_body_length
         let component = try SQLiteStore()
         let graph = KripkeStructure.pingPong
         try await component.load(structure: graph)

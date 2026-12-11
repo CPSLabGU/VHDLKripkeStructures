@@ -421,6 +421,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 }
 
+/// Additional graph operations backed by the store's indexed node and edge tables.
 extension SQLiteStore {
     /// Read a complete, unordered adjacency list; an unknown source has no edges.
     public func edges(node: UUID) throws -> [Edge] {

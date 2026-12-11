@@ -61,10 +61,9 @@ struct FrontierKernelsTests {
         #expect((0..<4).filter { tableIDs[$0] != FrontierKernels.empty }.count == 3)
     }
 
-    // swiftlint:disable:next function_body_length
     /// Exploring with only CPU kernels reproduces the established multi-machine graph.
     @Test("CPU frontier kernels reproduce the PingPong and QuickTimer graph.")
-    func testCPUExploration() async throws {
+    func testCPUExploration() async throws {  // swiftlint:disable:this function_body_length
         let pingPong = InMemoryStore()
         let quickTimer = InMemoryStore()
         try await pingPong.load(structure: .pingPong)
