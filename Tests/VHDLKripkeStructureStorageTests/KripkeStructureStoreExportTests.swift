@@ -256,6 +256,7 @@ struct KripkeStructureStoreExportTests {
     }
 }
 
+/// Add helpers.
 extension InMemoryStore {
 
     /// Remove a node payload while leaving its indexes intact to induce an export read failure.
