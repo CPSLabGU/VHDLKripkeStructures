@@ -28,6 +28,25 @@ struct ArrayTests {
     /// The instances.
     let instances: [MachineInstance] = [.pingPong(), .timer()]
 
+    /// Parallel chunk maps preserve order, use every element once, and propagate errors.
+    @Test("Ordered chunk maps preserve order across worker boundaries and rethrow errors.")
+    func testOrderedChunkMap() async throws {
+        let values = Array(0..<1_003)
+        #expect(
+            try await values.orderedChunkMap(minimumChunk: 1) { $0.map { $0 * 2 } } == values.map { $0 * 2 }
+        )
+        #expect(try await [Int]().orderedChunkMap { $0.map { $0 } }.isEmpty)
+        #expect(try await [7].orderedChunkMap(minimumChunk: 1) { $0.map { $0 + 1 } } == [8])
+        let lengths = try await values.orderedChunkMap(minimumChunk: 1) { [$0.count] }
+        #expect(lengths.reduce(0, +) == values.count)
+        await #expect(throws: CancellationError.self) {
+            _ = try await values.orderedChunkMap(minimumChunk: 1) { chunk -> [Int] in
+                if chunk.contains(500) { throw CancellationError() }
+                return Array(chunk)
+            }
+        }
+    }
+
     /// Test cartesian product.
     @Test("Test cartesian product functionality.")
     func testCartesianProduct() {

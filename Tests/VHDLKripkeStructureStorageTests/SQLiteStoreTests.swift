@@ -195,8 +195,9 @@ struct SQLiteStoreTests {
         try await store.makeInitial(node: sourceID)
         let firstEdge = self.edge(target)
         let secondEdge = self.edge(target, cost: 2)
+        let encoder = SQLiteStore.makeEncoder()
         let ids = try await store.addIndexedBatch(
-            nodes: [source, target, target],
+            nodes: try [source, target, target].map { try SQLitePreparedNode(node: $0, encoder: encoder) },
             adjacency: [(.incoming(0), [.incoming(1), .incoming(2)], firstEdge.cost)]
         )
         let targetID = try #require(ids.last)
@@ -206,9 +207,10 @@ struct SQLiteStoreTests {
             adjacency: [(.stored(sourceID), [.stored(targetID)], secondEdge.cost)]
         )
         let missing = try self.node(2)
+        let preparedMissing = try SQLitePreparedNode(node: missing, encoder: encoder)
         await #expect(throws: SQLiteStoreError.self) {
             _ = try await store.addIndexedBatch(
-                nodes: [missing],
+                nodes: [preparedMissing],
                 adjacency: [(.stored(sourceID), [.incoming(0), .stored(UUID())], firstEdge.cost)]
             )
         }

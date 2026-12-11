@@ -5,7 +5,7 @@ import VHDLParsing
 /// Persistent lookup keys independent of Swift's randomized Hasher and dictionary order.
 extension SQLiteStore {
     /// Encode normalized fields into an unambiguous, ordered key.
-    func key(_ node: Node) throws -> Data {
+    static func key(_ node: Node, encoder: JSONEncoder) throws -> Data {
         var fields = [
             node.type == .read ? "read" : "write",
             node.currentState.rawValue.lowercased(),
@@ -14,22 +14,27 @@ extension SQLiteStore {
         ]
         for (name, literal) in node.properties.sorted(by: { $0.key < $1.key }) {
             fields.append(name.rawValue.lowercased())
-            fields.append(self.literalKey(literal))
+            fields.append(Self.literalKey(literal))
         }
-        return try self.encoder.encode(fields)
+        return try encoder.encode(fields)
     }
 
     /// A 64-bit FNV-1a digest of the normalized key; collisions are resolved by full value equality.
-    func hash(_ node: Node) throws -> Int64 {
+    static func hash(_ node: Node, encoder: JSONEncoder) throws -> Int64 {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in try self.key(node) {
+        for byte in try Self.key(node, encoder: encoder) {
             hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
         }
         return Int64(bitPattern: hash)
     }
 
+    /// The identity hash using the store's encoder.
+    func hash(_ node: Node) throws -> Int64 {
+        try Self.hash(node, encoder: self.encoder)
+    }
+
     /// Scalar and simple vector keys; indexed expressions are confirmed by full value equality.
-    private func literalKey(_ literal: SignalLiteral) -> String {
+    private static func literalKey(_ literal: SignalLiteral) -> String {
         switch literal {
         case .bit(let value):
             return "bit:" + value.rawValue

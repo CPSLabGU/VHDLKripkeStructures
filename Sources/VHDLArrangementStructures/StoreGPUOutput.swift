@@ -15,6 +15,8 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
     let output: Store
     /// Packed keys already written successfully to SQLite.
     private var storedIDs: [UInt64: UUID] = [:]
+    /// Decoded component nodes by instance and packed local index, bounded by component graph sizes.
+    private var componentNodes: [[Node?]]
 
     /// Create a sink for the serial stream of GPU batches.
     init(
@@ -27,6 +29,7 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
         self.components = components
         self.input = input
         self.output = output
+        self.componentNodes = input.nodeIDs.map { Array(repeating: nil, count: $0.count) }
     }
 
     /// Resolve batch-local component payloads and commit all nodes and edges atomically.
@@ -47,28 +50,56 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
     /// Decode combined node payloads for the supplied keys in order.
     private func materialize(_ keys: [UInt64]) async throws -> [Node] {
         guard !keys.isEmpty else { return [] }
-        let identifiers = try keys.map { try self.input.ids(key: $0) }
-        var payloads: [[UUID: Node]] = []
+        let cache = try await self.loadComponents(keys)
+        let input = self.input
+        let arrangement = self.arrangement
+        return try await keys.orderedChunkMap { chunk in
+            try chunk.map { try Self.combine($0, cache: cache, input: input, arrangement: arrangement) }
+        }
+    }
+
+    /// Decode each component node at most once for the lifetime of the sink.
+    private func loadComponents(_ keys: [UInt64]) async throws -> [[Node?]] {
         for index in self.input.instances.indices {
+            let shift = UInt64(self.input.shifts[index])
+            let mask = self.input.masks[index]
+            var missing: Set<Int> = []
+            for key in keys {
+                let local = Int((key >> shift) & mask)
+                guard self.componentNodes[index].indices.contains(local) else {
+                    throw StorageError.corruptedStore(message: "GPU returned an invalid component index.")
+                }
+                if self.componentNodes[index][local] == nil { missing.insert(local) }
+            }
+            guard !missing.isEmpty else { continue }
             guard let component = self.components[self.input.instances[index]] else {
                 throw StorageError.invalidInput(message: "A component store is missing.")
             }
-            let ids = Array(Set(identifiers.map { $0[index] }))
-            let nodes = try await component.nodes(ids: ids)
-            guard nodes.count == ids.count else {
+            let locals = Array(missing)
+            let nodes = try await component.nodes(ids: locals.map { self.input.nodeIDs[index][$0] })
+            guard nodes.count == locals.count else {
                 throw StorageError.corruptedStore(message: "Incorrect GPU component payload count.")
             }
-            payloads.append(Dictionary(uniqueKeysWithValues: zip(ids, nodes)))
+            for (local, node) in zip(locals, nodes) { self.componentNodes[index][local] = node }
         }
-        return try identifiers.map { ids in
-            let scoped = try self.input.instances.indices.map { index in
-                guard let node = payloads[index][ids[index]] else {
-                    throw StorageError.corruptedStore(message: "A GPU component payload is missing.")
-                }
-                return ScopedNode(instance: self.input.instances[index], node: node)
+        return self.componentNodes
+    }
+
+    /// Build the combined node for a packed key from cached component nodes.
+    private static func combine(
+        _ key: UInt64,
+        cache: [[Node?]],
+        input: StoreGPUInput,
+        arrangement: Arrangement
+    ) throws -> Node {
+        let scoped = try input.instances.indices.map { index in
+            let local = Int((key >> UInt64(input.shifts[index])) & input.masks[index])
+            guard let node = cache[index][local] else {
+                throw StorageError.corruptedStore(message: "A GPU component payload is missing.")
             }
-            return Node(node: CombinedNode(scopedNodes: scoped), arrangement: self.arrangement)
+            return ScopedNode(instance: input.instances[index], node: node)
         }
+        return Node(node: CombinedNode(scopedNodes: scoped), arrangement: arrangement)
     }
 
     /// Materialize only previously unseen keys and store edges without constructing Edge objects.
@@ -92,7 +123,18 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
                 }
                 return (source: source, targets: targets, cost: list.cost)
             }
-        let nodes = try await self.materialize(incoming)
+        let cache = try await self.loadComponents(incoming)
+        let input = self.input
+        let arrangement = self.arrangement
+        let nodes = try await incoming.orderedChunkMap { chunk in
+            let encoder = SQLiteStore.makeEncoder()
+            return try chunk.map { key in
+                try SQLitePreparedNode(
+                    node: Self.combine(key, cache: cache, input: input, arrangement: arrangement),
+                    encoder: encoder
+                )
+            }
+        }
         try Task.checkCancellation()
         let ids = try await sqlite.addIndexedBatch(nodes: nodes, adjacency: adjacency)
         for (key, id) in zip(incoming, ids) { self.storedIDs[key] = id }
@@ -149,5 +191,30 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
             throw StorageError.corruptedStore(message: "GPU batch has unassigned targets.")
         }
         return lists
+    }
+}
+
+/// Ordered parallel transformation of contiguous chunks.
+extension Array where Element: Sendable {
+    /// Transform contiguous chunks on all cores, preserving input order and propagating the first error.
+    func orderedChunkMap<Result: Sendable>(
+        minimumChunk: Int = 64,
+        _ transform: @escaping @Sendable (ArraySlice<Element>) throws -> [Result]
+    ) async throws -> [Result] {
+        let workers = Swift.min(
+            self.count / Swift.max(1, minimumChunk),
+            ProcessInfo.processInfo.activeProcessorCount
+        )
+        guard workers > 1 else { return try transform(self[...]) }
+        let size = (self.count + workers - 1) / workers
+        return try await withThrowingTaskGroup(of: (Int, [Result]).self) { group in
+            for start in stride(from: 0, to: self.count, by: size) {
+                let chunk = self[start..<Swift.min(start + size, self.count)]
+                group.addTask { (start, try transform(chunk)) }
+            }
+            var parts: [(Int, [Result])] = []
+            for try await part in group { parts.append(part) }
+            return parts.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
     }
 }

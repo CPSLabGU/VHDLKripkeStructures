@@ -10,6 +10,23 @@ package enum SQLiteBatchEndpoint: Sendable {
     case incoming(Int)
 }
 
+/// A node with its identity hash and stored payload computed ahead of insertion.
+package struct SQLitePreparedNode: Sendable {
+    /// The node value used to confirm hash matches.
+    package let node: Node
+    /// The indexed identity hash.
+    package let hash: Int64
+    /// The stored JSON payload.
+    package let payload: Data
+
+    /// Prepare a node with an encoder from ``SQLiteStore/makeEncoder()``.
+    package init(node: Node, encoder: JSONEncoder) throws {
+        self.node = node
+        self.hash = try SQLiteStore.hash(node, encoder: encoder)
+        self.payload = try encoder.encode(node)
+    }
+}
+
 /// A disk-backed graph store with atomic writes and bounded, indexed reads.
 public actor SQLiteStore: KripkeStructureStore {
     /// The connection, absent after explicit closure.
@@ -71,6 +88,13 @@ public actor SQLiteStore: KripkeStructureStore {
         }
         let database = try SQLiteConnection(path: fileURL?.path ?? ":memory:", cacheSize: cacheSize)
         try Self.configure(database, reset: reset)
+        self.encoder = Self.makeEncoder()
+        self.decoder = Self.makeDecoder()
+        self.connection = database
+    }
+
+    /// An encoder producing the store's payloads and identity keys; create one per concurrent worker.
+    package static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.nonConformingFloatEncodingStrategy = .convertToString(
@@ -78,15 +102,7 @@ public actor SQLiteStore: KripkeStructureStore {
             negativeInfinity: "-Infinity",
             nan: "NaN"
         )
-        let decoder = JSONDecoder()
-        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
-            positiveInfinity: "+Infinity",
-            negativeInfinity: "-Infinity",
-            nan: "NaN"
-        )
-        self.encoder = encoder
-        self.decoder = decoder
-        self.connection = database
+        return encoder
     }
 
     /// Construct a store from a versioned JSON Lines graph file.
@@ -212,7 +228,7 @@ public actor SQLiteStore: KripkeStructureStore {
     /// Intern incoming nodes and insert UUID-based adjacency lists in one transaction.
     /// Returns the incoming nodes' UUIDs in input order, including equal node values.
     package func addIndexedBatch(
-        nodes: [Node],
+        nodes: [SQLitePreparedNode],
         adjacency: [(source: SQLiteBatchEndpoint, targets: [SQLiteBatchEndpoint], cost: Cost)]
     ) throws -> [UUID] {
         let database = try self.database
@@ -370,9 +386,14 @@ public actor SQLiteStore: KripkeStructureStore {
 
     /// Stream lookup candidates from the index and confirm exact model equality.
     private func lookup(_ node: Node, database: SQLiteConnection) throws -> UUID? {
+        try self.lookup(node, hash: self.hash(node), database: database)
+    }
+
+    /// Find a value-equal node among rows sharing a precomputed identity hash.
+    private func lookup(_ node: Node, hash: Int64, database: SQLiteConnection) throws -> UUID? {
         try database.statement(
             "SELECT id, payload FROM nodes WHERE identity = ?",
-            [.integer(self.hash(node))]
+            [.integer(hash)]
         ) {
             while try database.next($0) {
                 let candidate = try self.decoder.decode(Node.self, from: database.data($0, column: 1))
@@ -384,17 +405,27 @@ public actor SQLiteStore: KripkeStructureStore {
 
     /// Intern a node within the current transaction.
     private func intern(_ node: Node, database: SQLiteConnection) throws -> UUID {
-        if let id = try self.lookup(node, database: database) { return id }
+        try self.intern(SQLitePreparedNode(node: node, encoder: self.encoder), database: database)
+    }
+
+    /// Intern a prepared node, reusing its hash for both the lookup and the insert.
+    private func intern(_ prepared: SQLitePreparedNode, database: SQLiteConnection) throws -> UUID {
+        if let id = try self.lookup(prepared.node, hash: prepared.hash, database: database) { return id }
         let id = self.identifiers.next()
-        try self.insert(node, id: id, database: database)
+        try self.insert(prepared, id: id, database: database)
         return id
     }
 
     /// Store a node's original payload and indexed identity.
     private func insert(_ node: Node, id: UUID, database: SQLiteConnection) throws {
+        try self.insert(SQLitePreparedNode(node: node, encoder: self.encoder), id: id, database: database)
+    }
+
+    /// Store a prepared node's payload and indexed identity.
+    private func insert(_ prepared: SQLitePreparedNode, id: UUID, database: SQLiteConnection) throws {
         try database.execute(
             "INSERT INTO nodes(id, identity, payload) VALUES (?, ?, ?)",
-            [.text(id.uuidString), .integer(self.hash(node)), .blob(self.encoder.encode(node))]
+            [.text(id.uuidString), .integer(prepared.hash), .blob(prepared.payload)]
         )
     }
 
