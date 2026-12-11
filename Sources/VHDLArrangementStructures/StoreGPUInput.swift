@@ -4,6 +4,38 @@ import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
 
+/// Per-instance source data encoded into the packed GPU tables.
+private struct StoreGPUComponentSource {
+    /// The source node.
+    let node: Node
+    /// The source's outgoing edges.
+    let edges: [Edge]
+    /// Stored target IDs aligned with `edges`.
+    let targets: [UUID?]
+    /// The source component instance.
+    let instance: LLFSMInstance
+    /// External signal definitions for the source instance.
+    let externals: [VariableName: PortSignal]
+    /// The source instance's mapping from global to local names.
+    let mapping: [ArrangementVariableName: VariableName]
+    /// The source instance's mapping from local to global names.
+    let reverse: [VariableName: ArrangementVariableName]?
+    /// The instance's index in the packed table.
+    let instanceIndex: Int
+    /// The source node's local index.
+    let localIndex: Int
+}
+
+/// Shared values used while encoding all component sources.
+private struct StoreGPUEncodingContext {
+    /// The arrangement being packed.
+    let arrangement: Arrangement
+    /// Sorted global-variable names.
+    let globals: [ArrangementVariableName]
+    /// Compact IDs assigned to distinct signal values.
+    var values: [SignalLiteral: Int32] = [:]
+}
+
 /// A bounded set of complete GPU adjacency lists expressed as packed keys.
 struct StoreGPUBatch: Sendable {
     /// Source keys in adjacency-list order.
@@ -89,27 +121,7 @@ struct StoreGPUInput: Sendable {
             guard let store = components[instance] else {
                 throw StorageError.invalidInput(message: "A component store is missing.")
             }
-            var ids: [UUID] = []
-            var indices: [UUID: UInt32] = [:]
-            var cursor: StoreCursor?
-            repeat {
-                try Task.checkCancellation()
-                let page = try await store.nodes(after: cursor, limit: 1024)
-                let identifiers = try await store.ids(nodes: page.items)
-                guard identifiers.count == page.items.count else {
-                    throw StorageError.corruptedStore(message: "Incorrect component ID count.")
-                }
-                for id in identifiers {
-                    guard let id, indices[id] == nil, ids.count < Int(UInt32.max) else {
-                        throw StorageError.corruptedStore(
-                            message: "Missing, repeated, or excessive component IDs."
-                        )
-                    }
-                    indices[id] = UInt32(ids.count)
-                    ids.append(id)
-                }
-                cursor = page.nextCursor
-            } while cursor != nil
+            let (ids, indices) = try await Self.componentIDs(in: store)
             guard !ids.isEmpty else { return nil }
             let bits = max(1, UInt64.bitWidth - UInt64(ids.count - 1).leadingZeroBitCount)
             guard totalBits + bits <= UInt64.bitWidth else { return nil }
@@ -119,123 +131,49 @@ struct StoreGPUInput: Sendable {
             result.nodeIDs.append(ids)
             result.indices.append(indices)
         }
-        var values: [SignalLiteral: Int32] = [:]
+        var context = StoreGPUEncodingContext(arrangement: arrangement, globals: globals)
         for (index, instance) in instances.enumerated() {
             guard let store = components[instance] else {
                 throw StorageError.invalidInput(message: "A component store is missing.")
             }
-            let base = result.edgeStarts.count
-            guard base <= Int(UInt32.max) else { return nil }
-            result.nodeBase.append(UInt32(base))
-            let count = result.nodeIDs[index].count
-            result.edgeStarts.append(contentsOf: repeatElement(0, count: count))
-            result.edgeCounts.append(contentsOf: repeatElement(0, count: count))
-            result.contributionKinds.append(contentsOf: repeatElement(0, count: count * globals.count))
-            result.contributionValues.append(contentsOf: repeatElement(-1, count: count * globals.count))
-            if index == 0 { result.leadCosts = Array(repeating: nil, count: count) }
-            var start = 0
-            while start < count {
-                try Task.checkCancellation()
-                let end = start + min(32, count - start)
-                let ids = Array(result.nodeIDs[index][start..<end])
-                let nodes = try await store.nodes(ids: ids)
-                let edges = try await store.edges(nodes: ids)
-                guard nodes.count == ids.count, edges.count == ids.count else {
-                    throw StorageError.corruptedStore(message: "Incorrect component page size.")
-                }
-                for offset in nodes.indices {
-                    let targets = try await store.ids(nodes: edges[offset].map(\.target))
-                    guard targets.count == edges[offset].count else {
-                        throw StorageError.corruptedStore(message: "Incorrect component target ID count.")
-                    }
-                    try result.encode(
-                        node: nodes[offset],
-                        edges: edges[offset],
-                        targets: targets,
-                        instance: instance,
-                        instanceIndex: index,
-                        localIndex: start + offset,
-                        arrangement: arrangement,
-                        globals: globals,
-                        values: &values
-                    )
-                }
-                start = end
-            }
+            guard
+                try await result.encodeComponent(
+                    instance: instance,
+                    index: index,
+                    store: store,
+                    context: &context
+                )
+            else { return nil }
         }
         return result
     }
 
-    /// Encode one component source's transitions and global contributions.
-    private mutating func encode(
-        node: Node,
-        edges: [Edge],
-        targets: [UUID?],
-        instance: LLFSMInstance,
-        instanceIndex: Int,
-        localIndex: Int,
-        arrangement: Arrangement,
-        globals: [ArrangementVariableName],
-        values: inout [SignalLiteral: Int32]
-    ) throws {
-        guard edges.count <= Int(UInt32.max), self.edgeTargets.count <= Int(UInt32.max) - edges.count else {
-            throw StorageError.invalidInput(message: "Component GPU edge capacity exceeded.")
-        }
-        if let first = edges.first, !edges.allSatisfy({ $0.cost == first.cost }) {
-            throw StorageError.invalidInput(message: "Component edges have inconsistent costs.")
-        }
-        let source = Int(self.nodeBase[instanceIndex]) + localIndex
-        self.edgeStarts[source] = UInt32(self.edgeTargets.count)
-        self.edgeCounts[source] = UInt32(edges.count)
-        self.maxEdges = max(self.maxEdges, edges.count)
-        if instanceIndex == 0 { self.leadCosts[localIndex] = edges.first?.cost }
-        let externals = arrangement.externals(instance: instance)
-        let mapping = arrangement.externalMappings[instance.name] ?? [:]
-        let reverse = arrangement.reverseExternalMappings[instance.name]
-        for (edge, id) in zip(edges, targets) {
-            guard let id, let targetID = self.indices[instanceIndex][id] else {
-                throw StorageError.corruptedStore(message: "Component edge target is missing.")
+    /// Read stable IDs for one component store and assign packed local indices.
+    private static func componentIDs(
+        in store: any KripkeStructureStore
+    ) async throws -> (ids: [UUID], indices: [UUID: UInt32]) {
+        var ids: [UUID] = []
+        var indices: [UUID: UInt32] = [:]
+        var cursor: StoreCursor?
+        repeat {
+            try Task.checkCancellation()
+            let page = try await store.nodes(after: cursor, limit: 1024)
+            let identifiers = try await store.ids(nodes: page.items)
+            guard identifiers.count == page.items.count else {
+                throw StorageError.corruptedStore(message: "Incorrect component ID count.")
             }
-            let constraintStart = self.constraintGlobals.count
-            var valid = true
-            for (name, value) in edge.target.properties {
-                guard let external = externals[name] else { continue }
-                let matchesPrevious =
-                    (edge.target.type == .read && external.mode == .output)
-                    || (edge.target.type == .write && external.mode == .input)
-                if matchesPrevious {
-                    guard let previous = node.properties[name] else {
-                        throw StorageError.invalidInput(message: "Previous external value is missing.")
-                    }
-                    valid = valid && value == previous
-                } else if edge.target.type == .read {
-                    guard let global = reverse?[name] else {
-                        throw StorageError.invalidInput(message: "External mapping is missing.")
-                    }
-                    if let globalIndex = globals.firstIndex(of: global) {
-                        self.constraintGlobals.append(Int32(globalIndex))
-                        self.constraintValues.append(try Self.valueID(value, values: &values))
-                    }
+            for id in identifiers {
+                guard let id, indices[id] == nil, ids.count < Int(UInt32.max) else {
+                    throw StorageError.corruptedStore(
+                        message: "Missing, repeated, or excessive component IDs."
+                    )
                 }
+                indices[id] = UInt32(ids.count)
+                ids.append(id)
             }
-            guard self.constraintGlobals.count <= Int(UInt32.max) else {
-                throw StorageError.invalidInput(message: "GPU constraint capacity exceeded.")
-            }
-            self.edgeTargets.append(targetID)
-            self.edgeStatic.append(valid ? 1 : 0)
-            self.constraintStarts.append(UInt32(constraintStart))
-            self.constraintCounts.append(UInt32(self.constraintGlobals.count - constraintStart))
-        }
-        for (globalIndex, name) in globals.enumerated() {
-            guard let localName = mapping[name], let property = node.properties[localName],
-                let signal = externals[localName]
-            else { continue }
-            let offset = source * globals.count + globalIndex
-            self.contributionKinds[offset] =
-                (node.type == .read && signal.mode == .output)
-                    || (node.type == .write && signal.mode == .input) ? 2 : 1
-            self.contributionValues[offset] = try Self.valueID(property, values: &values)
-        }
+            cursor = page.nextCursor
+        } while cursor != nil
+        return (ids, indices)
     }
 
     /// Assign a compact global-value identifier.
@@ -248,6 +186,143 @@ struct StoreGPUInput: Sendable {
         let id = Int32(values.count)
         values[value] = id
         return id
+    }
+
+    /// Read and encode all source pages for one component instance.
+    private mutating func encodeComponent(
+        instance: LLFSMInstance,
+        index: Int,
+        store: any KripkeStructureStore,
+        context: inout StoreGPUEncodingContext
+    ) async throws -> Bool {
+        let base = self.edgeStarts.count
+        guard base <= Int(UInt32.max) else { return false }
+        self.nodeBase.append(UInt32(base))
+        let count = self.nodeIDs[index].count
+        self.edgeStarts.append(contentsOf: repeatElement(0, count: count))
+        self.edgeCounts.append(contentsOf: repeatElement(0, count: count))
+        self.contributionKinds.append(contentsOf: repeatElement(0, count: count * context.globals.count))
+        self.contributionValues.append(contentsOf: repeatElement(-1, count: count * context.globals.count))
+        if index == 0 { self.leadCosts = Array(repeating: nil, count: count) }
+        let externals = context.arrangement.externals(instance: instance)
+        let mapping = context.arrangement.externalMappings[instance.name] ?? [:]
+        let reverse = context.arrangement.reverseExternalMappings[instance.name]
+        var start = 0
+        while start < count {
+            try Task.checkCancellation()
+            let end = start + min(32, count - start)
+            let ids = Array(self.nodeIDs[index][start..<end])
+            let nodes = try await store.nodes(ids: ids)
+            let edges = try await store.edges(nodes: ids)
+            guard nodes.count == ids.count, edges.count == ids.count else {
+                throw StorageError.corruptedStore(message: "Incorrect component page size.")
+            }
+            for offset in nodes.indices {
+                let targets = try await store.ids(nodes: edges[offset].map(\.target))
+                guard targets.count == edges[offset].count else {
+                    throw StorageError.corruptedStore(message: "Incorrect component target ID count.")
+                }
+                try self.encode(
+                    StoreGPUComponentSource(
+                        node: nodes[offset],
+                        edges: edges[offset],
+                        targets: targets,
+                        instance: instance,
+                        externals: externals,
+                        mapping: mapping,
+                        reverse: reverse,
+                        instanceIndex: index,
+                        localIndex: start + offset
+                    ),
+                    context: &context
+                )
+            }
+            start = end
+        }
+        return true
+    }
+
+    /// Encode one component source's transitions and global contributions.
+    private mutating func encode(
+        _ source: StoreGPUComponentSource,
+        context: inout StoreGPUEncodingContext
+    ) throws {
+        guard source.edges.count <= Int(UInt32.max),
+            self.edgeTargets.count <= Int(UInt32.max) - source.edges.count
+        else {
+            throw StorageError.invalidInput(message: "Component GPU edge capacity exceeded.")
+        }
+        if let first = source.edges.first, !source.edges.allSatisfy({ $0.cost == first.cost }) {
+            throw StorageError.invalidInput(message: "Component edges have inconsistent costs.")
+        }
+        let nodeOffset = Int(self.nodeBase[source.instanceIndex]) + source.localIndex
+        self.edgeStarts[nodeOffset] = UInt32(self.edgeTargets.count)
+        self.edgeCounts[nodeOffset] = UInt32(source.edges.count)
+        self.maxEdges = max(self.maxEdges, source.edges.count)
+        if source.instanceIndex == 0 { self.leadCosts[source.localIndex] = source.edges.first?.cost }
+        for (edge, targetID) in zip(source.edges, source.targets) {
+            try self.encodeEdge(edge, targetID: targetID, source: source, context: &context)
+        }
+        try self.encodeContributions(source, offset: nodeOffset, context: &context)
+    }
+
+    /// Encode one edge's static validity and global constraints.
+    private mutating func encodeEdge(
+        _ edge: Edge,
+        targetID: UUID?,
+        source: StoreGPUComponentSource,
+        context: inout StoreGPUEncodingContext
+    ) throws {
+        guard let targetID, let target = self.indices[source.instanceIndex][targetID] else {
+            throw StorageError.corruptedStore(message: "Component edge target is missing.")
+        }
+        let constraintStart = self.constraintGlobals.count
+        var valid = true
+        for (name, value) in edge.target.properties {
+            guard let external = source.externals[name] else { continue }
+            let matchesPrevious =
+                (edge.target.type == .read && external.mode == .output)
+                || (edge.target.type == .write && external.mode == .input)
+            if matchesPrevious {
+                guard let previous = source.node.properties[name] else {
+                    throw StorageError.invalidInput(message: "Previous external value is missing.")
+                }
+                valid = valid && value == previous
+            } else if edge.target.type == .read {
+                guard let global = source.reverse?[name] else {
+                    throw StorageError.invalidInput(message: "External mapping is missing.")
+                }
+                if let globalIndex = context.globals.firstIndex(of: global) {
+                    self.constraintGlobals.append(Int32(globalIndex))
+                    self.constraintValues.append(try Self.valueID(value, values: &context.values))
+                }
+            }
+        }
+        guard self.constraintGlobals.count <= Int(UInt32.max) else {
+            throw StorageError.invalidInput(message: "GPU constraint capacity exceeded.")
+        }
+        self.edgeTargets.append(target)
+        self.edgeStatic.append(valid ? 1 : 0)
+        self.constraintStarts.append(UInt32(constraintStart))
+        self.constraintCounts.append(UInt32(self.constraintGlobals.count - constraintStart))
+    }
+
+    /// Encode one node's contribution to each global variable.
+    private mutating func encodeContributions(
+        _ source: StoreGPUComponentSource,
+        offset: Int,
+        context: inout StoreGPUEncodingContext
+    ) throws {
+        for (globalIndex, name) in context.globals.enumerated() {
+            guard let localName = source.mapping[name], let property = source.node.properties[localName],
+                let signal = source.externals[localName]
+            else { continue }
+            let index = offset * context.globals.count + globalIndex
+            self.contributionKinds[index] =
+                (source.node.type == .read && signal.mode == .output)
+                    || (source.node.type == .write && signal.mode == .input) ? 2 : 1
+            self.contributionValues[index] = try Self.valueID(property, values: &context.values)
+        }
     }
 
     /// Release staging arrays after copying them into Metal buffers, retaining only decoding metadata.

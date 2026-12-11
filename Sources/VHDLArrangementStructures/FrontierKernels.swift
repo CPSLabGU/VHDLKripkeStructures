@@ -1,6 +1,22 @@
+/// Mutable hash-table state used by CPU deduplication.
+struct FrontierVisitedTable {
+    /// The visited node id for each hash slot.
+    let ids: UnsafeMutablePointer<UInt32>
+    /// The packed key for each hash slot.
+    let keys: UnsafeMutablePointer<UInt64>
+    /// The mask used to wrap hash probes.
+    let mask: UInt32
+    /// Packed keys indexed by their assigned node id.
+    let nodeKeys: UnsafeMutablePointer<UInt64>
+    /// The next node id to assign.
+    var nodeCount: UInt32
+
+}
+
 /// CPU equivalents of the frontier kernels, operating on the same packed tables as the GPU.
 ///
-/// The CPU and GPU share one visited table, so ``hash(_:)`` and the probing order must match the Metal source.
+/// The CPU and GPU share one visited table, so ``hash(_:)`` and the probing order must match
+/// the Metal source.
 struct FrontierKernels {
     /// Error flag for a component node with no outgoing edges.
     static let emptyEdges: UInt32 = 1
@@ -80,28 +96,24 @@ struct FrontierKernels {
         candidates: UnsafePointer<UInt64>,
         count: Int,
         destinations: UnsafeMutablePointer<UInt32>,
-        tableIDs: UnsafeMutablePointer<UInt32>,
-        tableKeys: UnsafeMutablePointer<UInt64>,
-        mask: UInt32,
-        nodeKeys: UnsafeMutablePointer<UInt64>,
-        nodeCount: inout UInt32
+        table: inout FrontierVisitedTable
     ) {
         for index in 0..<count {
             let key = candidates[index]
             let hash = Self.hash(key)
             var probe: UInt32 = 0
             while true {
-                let slot = Int((hash &+ probe) & mask)
-                let id = tableIDs[slot]
+                let slot = Int((hash &+ probe) & table.mask)
+                let id = table.ids[slot]
                 if id == Self.empty {
-                    tableKeys[slot] = key
-                    tableIDs[slot] = nodeCount
-                    nodeKeys[Int(nodeCount)] = key
-                    destinations[index] = nodeCount
-                    nodeCount += 1
+                    table.keys[slot] = key
+                    table.ids[slot] = table.nodeCount
+                    table.nodeKeys[Int(table.nodeCount)] = key
+                    destinations[index] = table.nodeCount
+                    table.nodeCount += 1
                     break
                 }
-                if tableKeys[slot] == key {
+                if table.keys[slot] == key {
                     destinations[index] = id
                     break
                 }

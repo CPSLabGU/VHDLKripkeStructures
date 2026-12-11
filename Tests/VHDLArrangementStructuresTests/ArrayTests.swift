@@ -35,7 +35,7 @@ struct ArrayTests {
         #expect(
             try await values.orderedChunkMap(minimumChunk: 1) { $0.map { $0 * 2 } } == values.map { $0 * 2 }
         )
-        #expect(try await [Int]().orderedChunkMap { $0.map { $0 } }.isEmpty)
+        #expect(try await [Int]().orderedChunkMap { Array($0) }.isEmpty)
         #expect(try await [7].orderedChunkMap(minimumChunk: 1) { $0.map { $0 + 1 } } == [8])
         let lengths = try await values.orderedChunkMap(minimumChunk: 1) { [$0.count] }
         #expect(lengths.reduce(0, +) == values.count)

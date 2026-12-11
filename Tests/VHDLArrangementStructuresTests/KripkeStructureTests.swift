@@ -5,8 +5,13 @@ import VHDLKripkeStructures
 import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
+
+// Keep the full integration matrix together with the graph fixtures it verifies.
+// swiftlint:disable file_length
+
+/// Integration tests for constructing Kripke structures from machine arrangements.
 @Suite
-struct KripkeStructureTests {
+struct KripkeStructureTests {  // swiftlint:disable:this type_body_length
 
     /// Compare graph contents without requiring an order for outgoing edges.
     private func expectSameGraph(_ actual: KripkeStructure, _ expected: KripkeStructure) {
@@ -56,6 +61,7 @@ struct KripkeStructureTests {
         expectSameGraph(actual, expected)
     }
 
+    /// Verify CPU traversal preserves the established multi-machine graph.
     @Test("CPU traversal preserves the multi-machine graph.")
     func testCPUMultipleMachineArrangement() async {
         let actual = await KripkeStructure(
@@ -236,6 +242,7 @@ struct KripkeStructureTests {
         expectSameGraph(try await KripkeStructure(store: output, pageSize: 1), expected)
     }
 
+    // swiftlint:disable:next function_body_length
     /// Verify the store-only builder handles empty initials and checks inputs before resetting output.
     @Test("GPU output writes consecutive complete batches and rejects malformed counts.")
     func testStoreGPUOutputBatches() async throws {
@@ -458,6 +465,7 @@ struct KripkeStructureTests {
         }
     }
 
+    /// Verify duplicate component transitions do not duplicate combined edges.
     @Test("CPU traversal removes duplicate transitions from both machines.")
     func testCPUMultipleMachineDuplicateEdges() async {
         func duplicateEdges(_ structure: KripkeStructure) -> KripkeStructure {
@@ -531,6 +539,7 @@ struct KripkeStructureTests {
         #expect(result.edges[second.toPingPongNode] == [backward.toPingPongEdge])
     }
 
+    /// Verify duplicate edges are removed while converging paths retain stable order.
     @Test("CPU traversal removes duplicate edges through converging paths in order.")
     func testCPUConvergingPaths() async {
         let first = KripkeStructure.pingPong.nodes[0]

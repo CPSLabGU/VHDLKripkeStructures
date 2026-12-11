@@ -59,6 +59,7 @@ private struct JSONLinesReader {
 
 /// Incrementally imports the versioned graph JSON Lines format into any store backend.
 enum KripkeStructureStoreJSONLinesImporter {
+    /// Maximum records buffered before an import write.
     private static let batchSize = 1024
 
     /// Read graph records and write them to an empty store as they are decoded.
@@ -224,6 +225,7 @@ enum KripkeStructureStoreJSONLinesImporter {
     }
     // swiftlint:enable function_body_length cyclomatic_complexity
 
+    /// Prepare and insert a node batch.
     private static func flushNodes(_ records: [KripkeStructureNodeRecord], into sqlite: SQLiteStore)
         async throws
     {
@@ -246,6 +248,7 @@ enum KripkeStructureStoreJSONLinesImporter {
         try await sqlite.importNodes(prepared)
     }
 
+    /// Encode node payloads for a concurrent insertion batch.
     private static func prepareNodes(_ records: ArraySlice<KripkeStructureNodeRecord>) throws
         -> [SQLiteImportedNode]
     {
@@ -282,25 +285,38 @@ enum KripkeStructureStoreJSONLinesImporter {
     }
 }
 
+/// A decoded JSON Lines graph record.
 private enum JSONLinesRecord: Decodable {
+    /// A graph node record.
     case node(KripkeStructureNodeRecord)
+    /// An initial-node record.
     case initial(KripkeStructureInitialRecord)
+    /// A directed edge record.
     case edge(KripkeStructureEdgeRecord)
+    /// The final count record.
     case end(KripkeStructureFooter)
 
+    /// Coding keys shared by all record variants.
     private enum CodingKeys: String, CodingKey {
+        /// Identifies the record variant.
         case type
     }
 
+    /// Decode the enum case selected by the record's `type` field.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let type = try container.decode(String.self, forKey: .type)
         switch type {
-        case "node": self = .node(try KripkeStructureNodeRecord(from: decoder))
-        case "initial": self = .initial(try KripkeStructureInitialRecord(from: decoder))
-        case "edge": self = .edge(try KripkeStructureEdgeRecord(from: decoder))
-        case "end": self = .end(try KripkeStructureFooter(from: decoder))
-        default: throw StorageError.corruptedStore(message: "Unknown JSON Lines record type: \(type).")
+        case "node":
+            self = .node(try KripkeStructureNodeRecord(from: decoder))
+        case "initial":
+            self = .initial(try KripkeStructureInitialRecord(from: decoder))
+        case "edge":
+            self = .edge(try KripkeStructureEdgeRecord(from: decoder))
+        case "end":
+            self = .end(try KripkeStructureFooter(from: decoder))
+        default:
+            throw StorageError.corruptedStore(message: "Unknown JSON Lines record type: \(type).")
         }
     }
 }

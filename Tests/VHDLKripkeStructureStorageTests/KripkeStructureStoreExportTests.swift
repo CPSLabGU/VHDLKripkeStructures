@@ -8,6 +8,7 @@ import VHDLParsing
 @Suite
 struct KripkeStructureStoreExportTests {
 
+    /// Create a node with one integer-valued property.
     private func makeNode(_ value: Int) throws -> Node {
         let state = try #require(VariableName(rawValue: "State"))
         let property = try #require(VariableName(rawValue: "Value"))
@@ -20,6 +21,7 @@ struct KripkeStructureStoreExportTests {
         )
     }
 
+    /// Create an edge with a fixed, non-zero time cost.
     private func makeEdge(target: Node) -> Edge {
         Edge(
             target: target,
@@ -30,6 +32,7 @@ struct KripkeStructureStoreExportTests {
         )
     }
 
+    /// Create a temporary directory for export fixtures.
     private func makeTemporaryDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -37,6 +40,7 @@ struct KripkeStructureStoreExportTests {
         return directory
     }
 
+    /// Verify export record ordering, counts, and encoder behavior.
     @Test("Export writes a versioned JSON Lines graph in pages.")
     func testExportRecords() async throws {
         let directory = try makeTemporaryDirectory()
@@ -77,6 +81,7 @@ struct KripkeStructureStoreExportTests {
         #expect(lines.allSatisfy { !$0.contains("\r") })
     }
 
+    /// Verify invalid export options do not replace an existing destination.
     @Test("Failed export preserves the existing destination file.")
     func testFailedExportPreservesDestination() async throws {
         let directory = try makeTemporaryDirectory()
@@ -93,6 +98,7 @@ struct KripkeStructureStoreExportTests {
         #expect(try Data(contentsOf: fileURL) == original)
     }
 
+    /// Verify a successful export replaces an existing destination atomically.
     @Test("Successful export atomically replaces an existing destination.")
     func testExportReplacesDestination() async throws {
         let directory = try makeTemporaryDirectory()
@@ -111,6 +117,7 @@ struct KripkeStructureStoreExportTests {
         #expect(record?["type"] as? String == "header")
     }
 
+    /// Verify streamed import reconstructs graph values and stable identifiers.
     @Test("In-memory stores can be initialized from streamed JSON Lines files.")
     func testStoreImportRoundTrip() async throws {
         let directory = try makeTemporaryDirectory()
@@ -140,6 +147,7 @@ struct KripkeStructureStoreExportTests {
         #expect(try await restored.ids(nodes: nodes) == ids)
     }
 
+    /// Verify import flushes a high-degree source as bounded edge batches.
     @Test("Importer flushes high-degree source edges in bounded batches.")
     func testImportHighDegreeSource() async throws {
         let directory = try makeTemporaryDirectory()
@@ -161,6 +169,7 @@ struct KripkeStructureStoreExportTests {
         #expect(try await restored.ids(nodes: targets) == targetIDs.map { Optional($0) })
     }
 
+    /// Verify malformed or incomplete JSON Lines files are rejected.
     @Test("In-memory import rejects unsupported and incomplete JSON Lines files.")
     func testStoreImportRejectsMalformedFiles() async throws {
         let directory = try makeTemporaryDirectory()

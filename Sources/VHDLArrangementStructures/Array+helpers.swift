@@ -4,18 +4,13 @@ import VHDLParsing
 
 /// A Cartesian product that generates combinations on demand.
 struct CartesianProduct<Factor: Collection>: Sequence {
-    /// The collections to combine.
-    let factors: [Factor]
-
-    /// Create an iterator over the product.
-    func makeIterator() -> Iterator {
-        Iterator(factors: factors)
-    }
-
     /// Iterates over each combination of the input collections.
     struct Iterator: IteratorProtocol {
+        /// The collections to combine.
         private let factors: [Factor]
+        /// Current position in each collection.
         private var indices: [Factor.Index]
+        /// Whether every product combination has been returned.
         private var isFinished: Bool
 
         /// Initialise the iterator.
@@ -41,6 +36,14 @@ struct CartesianProduct<Factor: Collection>: Sequence {
             isFinished = true
             return result
         }
+    }
+
+    /// The collections to combine.
+    let factors: [Factor]
+
+    /// Create an iterator over the product.
+    func makeIterator() -> Iterator {
+        Iterator(factors: factors)
     }
 }
 

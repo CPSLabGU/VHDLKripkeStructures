@@ -5,6 +5,9 @@ import VHDLParsing
 
 /// Builds combined nodes from cached per-component pieces, matching `Node(node:arrangement:)` exactly.
 struct CombinedNodeBuilder: Sendable {
+    /// Validated combined state names, owned by one worker.
+    typealias NameCache = [String: VariableName]
+
     /// How a component node determines an external variable.
     enum Contribution: Sendable {
         /// The node does not map the external.
@@ -30,9 +33,6 @@ struct CombinedNodeBuilder: Sendable {
         /// The node's contribution to each external, indexed like ``CombinedNodeBuilder/externals``.
         let contributions: [Contribution]
     }
-
-    /// Validated combined state names, owned by one worker.
-    typealias NameCache = [String: VariableName]
 
     /// The instances in combined-node order.
     let instances: [LLFSMInstance]
@@ -61,9 +61,20 @@ struct CombinedNodeBuilder: Sendable {
         self.instances = instances
         self.externals = Array(arrangement.externalVariablesSet)
         self.prefixLength = prefixLength
-        self.excluded = instances.map { Set(reverse[$0.name]?.keys.map { $0 } ?? []) }
+        self.excluded = instances.map { reverse[$0.name].map { Set($0.keys) } ?? [] }
         self.mappings = instances.map { forward[$0.name] ?? [:] }
         self.signals = instances.map { arrangement.externals(instance: $0) }
+    }
+
+    /// Join state prefixes, validating each distinct name once per cache.
+    private static func name(_ prefixes: [String], cache: inout NameCache) throws -> VariableName {
+        let raw = prefixes.joined(separator: "__")
+        if let name = cache[raw] { return name }
+        guard let name = VariableName(rawValue: raw) else {
+            throw StorageError.invalidInput(message: "Cannot construct name of state from \(raw).")
+        }
+        cache[raw] = name
+        return name
     }
 
     /// Precompute a component node's pieces for the instance at `index`.
@@ -126,17 +137,6 @@ struct CombinedNodeBuilder: Sendable {
             nextState: try Self.name(parts.map(\.next), cache: &names),
             properties: properties
         )
-    }
-
-    /// Join state prefixes, validating each distinct name once per cache.
-    private static func name(_ prefixes: [String], cache: inout NameCache) throws -> VariableName {
-        let raw = prefixes.joined(separator: "__")
-        if let name = cache[raw] { return name }
-        guard let name = VariableName(rawValue: raw) else {
-            throw StorageError.invalidInput(message: "Cannot construct name of state from \(raw).")
-        }
-        cache[raw] = name
-        return name
     }
 
     /// The first dominant value, otherwise the agreed special value.

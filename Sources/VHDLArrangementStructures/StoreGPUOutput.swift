@@ -3,6 +3,24 @@ import VHDLKripkeStructures
 import VHDLKripkeStructureStorage
 import VHDLMachines
 
+/// One validated source adjacency list decoded from a GPU batch.
+private struct StoreGPUAdjacency {
+    /// Packed source node key.
+    let source: UInt64
+    /// Packed target node keys.
+    let targets: ArraySlice<UInt64>
+    /// The common transition cost.
+    let cost: Cost
+}
+
+/// Component data loaded for one batch's packed keys.
+private struct StoreGPUComponentCache {
+    /// The builder used to reconstruct combined nodes.
+    let builder: CombinedNodeBuilder
+    /// Cached component parts indexed by instance and local node index.
+    let parts: [[CombinedNodeBuilder.Part?]]
+}
+
 /// Decodes one GPU batch at a time, retaining only stored identities between SQLite writes.
 actor StoreGPUOutput<Store: KripkeStructureStore> {
     /// The arrangement being composed.
@@ -34,6 +52,24 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
         self.componentParts = input.nodeIDs.map { Array(repeating: nil, count: $0.count) }
     }
 
+    /// Build the combined node for a packed key from cached component parts.
+    private static func combine(
+        _ key: UInt64,
+        builder: CombinedNodeBuilder,
+        cache: [[CombinedNodeBuilder.Part?]],
+        input: StoreGPUInput,
+        names: inout CombinedNodeBuilder.NameCache
+    ) throws -> Node {
+        let parts = try input.instances.indices.map { index in
+            let local = Int((key >> UInt64(input.shifts[index])) & input.masks[index])
+            guard let part = cache[index][local] else {
+                throw StorageError.corruptedStore(message: "A GPU component payload is missing.")
+            }
+            return part
+        }
+        return try builder.build(parts, names: &names)
+    }
+
     /// Resolve batch-local component payloads and commit all nodes and edges atomically.
     func write(_ batch: StoreGPUBatch) async throws {
         try Task.checkCancellation()
@@ -52,20 +88,24 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
     /// Decode combined node payloads for the supplied keys in order.
     private func materialize(_ keys: [UInt64]) async throws -> [Node] {
         guard !keys.isEmpty else { return [] }
-        let (builder, cache) = try await self.loadComponents(keys)
+        let components = try await self.loadComponents(keys)
         let input = self.input
         return try await keys.orderedChunkMap { chunk in
             var names = CombinedNodeBuilder.NameCache()
             return try chunk.map {
-                try Self.combine($0, builder: builder, cache: cache, input: input, names: &names)
+                try Self.combine(
+                    $0,
+                    builder: components.builder,
+                    cache: components.parts,
+                    input: input,
+                    names: &names
+                )
             }
         }
     }
 
     /// Decode and precompute each component node at most once for the lifetime of the sink.
-    private func loadComponents(
-        _ keys: [UInt64]
-    ) async throws -> (CombinedNodeBuilder, [[CombinedNodeBuilder.Part?]]) {
+    private func loadComponents(_ keys: [UInt64]) async throws -> StoreGPUComponentCache {
         let builder =
             try self.builder
             ?? CombinedNodeBuilder(arrangement: self.arrangement, instances: self.input.instances)
@@ -94,25 +134,7 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
                 self.componentParts[index][local] = try builder.part(node, instance: index)
             }
         }
-        return (builder, self.componentParts)
-    }
-
-    /// Build the combined node for a packed key from cached component parts.
-    private static func combine(
-        _ key: UInt64,
-        builder: CombinedNodeBuilder,
-        cache: [[CombinedNodeBuilder.Part?]],
-        input: StoreGPUInput,
-        names: inout CombinedNodeBuilder.NameCache
-    ) throws -> Node {
-        let parts = try input.instances.indices.map { index in
-            let local = Int((key >> UInt64(input.shifts[index])) & input.masks[index])
-            guard let part = cache[index][local] else {
-                throw StorageError.corruptedStore(message: "A GPU component payload is missing.")
-            }
-            return part
-        }
-        return try builder.build(parts, names: &names)
+        return StoreGPUComponentCache(builder: builder, parts: self.componentParts)
     }
 
     /// Materialize only previously unseen keys and store edges without constructing Edge objects.
@@ -134,16 +156,22 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
                     }
                     return target
                 }
-                return (source: source, targets: targets, cost: list.cost)
+                return SQLiteBatchAdjacency(source: source, targets: targets, cost: list.cost)
             }
-        let (builder, cache) = try await self.loadComponents(incoming)
+        let components = try await self.loadComponents(incoming)
         let input = self.input
         let nodes = try await incoming.orderedChunkMap { chunk in
             let encoder = SQLiteStore.makeEncoder()
             var names = CombinedNodeBuilder.NameCache()
             return try chunk.map { key in
                 try SQLitePreparedNode(
-                    node: Self.combine(key, builder: builder, cache: cache, input: input, names: &names),
+                    node: Self.combine(
+                        key,
+                        builder: components.builder,
+                        cache: components.parts,
+                        input: input,
+                        names: &names
+                    ),
                     encoder: encoder
                 )
             }
@@ -178,7 +206,7 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
     /// Validate the packed batch and recover each source's cost and target range.
     private func adjacency(
         _ batch: StoreGPUBatch
-    ) throws -> [(source: UInt64, targets: ArraySlice<UInt64>, cost: Cost)] {
+    ) throws -> [StoreGPUAdjacency] {
         var offset = 0
         let lists = try zip(batch.sources, batch.counts)
             .map { source, count in
@@ -198,7 +226,7 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
                 let end = offset + Int(count)
                 let targets = batch.targets[offset..<end]
                 offset = end
-                return (source: source, targets: targets, cost: cost)
+                return StoreGPUAdjacency(source: source, targets: targets, cost: cost)
             }
         guard offset == batch.targets.count else {
             throw StorageError.corruptedStore(message: "GPU batch has unassigned targets.")

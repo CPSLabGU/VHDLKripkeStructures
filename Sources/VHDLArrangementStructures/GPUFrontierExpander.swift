@@ -8,6 +8,7 @@ import VHDLParsing
 
 // swiftlint:disable file_length type_body_length function_body_length
 
+// swiftlint:disable type_contents_order
 /// Explores the combined state space of an arrangement entirely on the GPU.
 ///
 /// A combined node is encoded as a bit-packed `UInt64` of per-instance node ids. Each exploration step runs
@@ -15,6 +16,8 @@ import VHDLParsing
 /// and deduplicate against a device-resident hash table. Only the final graph is converted to `Node` and
 /// `Edge` objects on the CPU.
 final class GPUFrontierExpander {
+    /// A bounded set of complete source lists expressed as packed keys.
+    typealias StoreBatch = StoreGPUBatch
 
     /// The raw graph produced by the exploration, indexed by combined node id.
     struct Exploration: Sendable {
@@ -968,9 +971,6 @@ final class GPUFrontierExpander {
         }
     }
 
-    /// A bounded set of complete source lists expressed as packed keys.
-    typealias StoreBatch = StoreGPUBatch
-
     /// Create GPU resources from compact store-prepared tables without retaining Node arrays.
     convenience init?(storeInput input: StoreGPUInput) {
         self.init(preparedStoreInput: input)
@@ -1066,6 +1066,8 @@ final class GPUFrontierExpander {
         self.candProbe = candProbe
     }
 
+    // The full streaming pipeline is kept together to preserve its staged buffer lifecycle.
+    // swiftlint:disable:next cyclomatic_complexity
     /// Retain packed output in GPU buffers until resource pressure or exploration completion.
     func exploreStreaming(
         initialKeys: [UInt64],
@@ -1312,17 +1314,20 @@ final class GPUFrontierExpander {
                             candidates: candidates
                         )
                         var nodeCount = self.counter.contents().load(as: UInt32.self)
+                        var table = FrontierVisitedTable(
+                            ids: Self.pointer(self.tableId, UInt32.self),
+                            keys: Self.pointer(self.tableKey, UInt64.self),
+                            mask: UInt32(self.tableCapacity - 1),
+                            nodeKeys: Self.pointer(self.nodeKeys, UInt64.self),
+                            nodeCount: nodeCount
+                        )
                         FrontierKernels.deduplicate(
                             candidates: candidates,
                             count: cumulative,
                             destinations: Self.pointer(self.candDst, UInt32.self),
-                            tableIDs: Self.pointer(self.tableId, UInt32.self),
-                            tableKeys: Self.pointer(self.tableKey, UInt64.self),
-                            mask: UInt32(self.tableCapacity - 1),
-                            nodeKeys: Self.pointer(self.nodeKeys, UInt64.self),
-                            nodeCount: &nodeCount
+                            table: &table
                         )
-                        self.counter.contents().storeBytes(of: nodeCount, as: UInt32.self)
+                        self.counter.contents().storeBytes(of: table.nodeCount, as: UInt32.self)
                     } else {
                         var params = SIMD4<UInt32>(UInt32(start), UInt32(end - start), UInt32(cumulative), 0)
                         self.run { encoder in
@@ -1379,5 +1384,6 @@ final class GPUFrontierExpander {
         print("Finished flushing buffers in \(elapsedTime).")
     }
 }
+// swiftlint:enable type_contents_order
 #endif
 // swiftlint:enable file_length type_body_length function_body_length

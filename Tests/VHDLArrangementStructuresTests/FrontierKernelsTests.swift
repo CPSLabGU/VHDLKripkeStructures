@@ -10,10 +10,6 @@ private final class PackedTables {
     /// Allocations released when the tables are deallocated.
     private var allocations: [UnsafeMutableRawPointer] = []
 
-    deinit {
-        self.allocations.forEach { $0.deallocate() }
-    }
-
     /// Copy an array into owned memory.
     func copy<Element>(_ values: [Element]) -> UnsafeMutablePointer<Element> {
         let pointer = UnsafeMutablePointer<Element>.allocate(capacity: max(1, values.count))
@@ -25,6 +21,10 @@ private final class PackedTables {
     /// Allocate owned memory filled with a value.
     func buffer<Element>(_ count: Int, _ value: Element) -> UnsafeMutablePointer<Element> {
         self.copy(Array(repeating: value, count: count))
+    }
+
+    deinit {
+        self.allocations.forEach { $0.deallocate() }
     }
 }
 
@@ -42,23 +42,26 @@ struct FrontierKernelsTests {
         let tableIDs = tables.buffer(4, FrontierKernels.empty)
         let tableKeys = tables.buffer(4, UInt64(0))
         let nodeKeys = tables.buffer(4, UInt64(0))
-        var nodeCount: UInt32 = 0
+        var table = FrontierVisitedTable(
+            ids: tableIDs,
+            keys: tableKeys,
+            mask: 3,
+            nodeKeys: nodeKeys,
+            nodeCount: 0
+        )
         FrontierKernels.deduplicate(
             candidates: candidates,
             count: keys.count,
             destinations: destinations,
-            tableIDs: tableIDs,
-            tableKeys: tableKeys,
-            mask: 3,
-            nodeKeys: nodeKeys,
-            nodeCount: &nodeCount
+            table: &table
         )
-        #expect(nodeCount == 3)
+        #expect(table.nodeCount == 3)
         #expect((0..<keys.count).map { destinations[$0] } == [0, 1, 0, 2, 1, 2])
         #expect((0..<3).map { nodeKeys[$0] } == [5, 9, 13])
         #expect((0..<4).filter { tableIDs[$0] != FrontierKernels.empty }.count == 3)
     }
 
+    // swiftlint:disable:next function_body_length
     /// Exploring with only CPU kernels reproduces the established multi-machine graph.
     @Test("CPU frontier kernels reproduce the PingPong and QuickTimer graph.")
     func testCPUExploration() async throws {
@@ -101,18 +104,20 @@ struct FrontierKernelsTests {
         let nodeKeys = tables.buffer(capacity, UInt64(0))
         let tableIDs = tables.buffer(capacity * 2, FrontierKernels.empty)
         let tableKeys = tables.buffer(capacity * 2, UInt64(0))
-        var nodeCount: UInt32 = 0
+        var table = FrontierVisitedTable(
+            ids: tableIDs,
+            keys: tableKeys,
+            mask: UInt32(capacity * 2 - 1),
+            nodeKeys: nodeKeys,
+            nodeCount: 0
+        )
         func deduplicate(_ candidates: UnsafePointer<UInt64>, _ count: Int) -> UnsafeMutablePointer<UInt32> {
             let destinations = tables.buffer(count, UInt32(0))
             FrontierKernels.deduplicate(
                 candidates: candidates,
                 count: count,
                 destinations: destinations,
-                tableIDs: tableIDs,
-                tableKeys: tableKeys,
-                mask: UInt32(capacity * 2 - 1),
-                nodeKeys: nodeKeys,
-                nodeCount: &nodeCount
+                table: &table
             )
             return destinations
         }
@@ -125,8 +130,8 @@ struct FrontierKernelsTests {
             output: output
         )
         var processed = 0
-        while processed < Int(nodeCount) {
-            let chunk = Int(nodeCount) - processed
+        while processed < Int(table.nodeCount) {
+            let chunk = Int(table.nodeCount) - processed
             let scratch = tables.buffer(chunk * input.instances.count * input.maxEdges, UInt32(0))
             let counts = tables.buffer(chunk * input.instances.count, UInt32(0))
             let totals = tables.buffer(chunk, UInt32(0))
@@ -149,7 +154,7 @@ struct FrontierKernelsTests {
             )
             try #require(written == cumulative)
             let destinations = deduplicate(candidates, cumulative)
-            try #require(Int(nodeCount) <= capacity)
+            try #require(Int(table.nodeCount) <= capacity)
             try await sink.write(
                 StoreGPUBatch(
                     sources: (processed..<(processed + chunk)).map { nodeKeys[$0] },

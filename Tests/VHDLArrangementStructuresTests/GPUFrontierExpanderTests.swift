@@ -9,8 +9,9 @@ import VHDLParsing
 
 /// Test suite for `GPUFrontierExpander`.
 @Suite
-struct GPUFrontierExpanderTests {
+struct GPUFrontierExpanderTests {  // swiftlint:disable:this type_body_length
 
+    // swiftlint:disable:next function_body_length
     /// CPU, GPU, and mixed frontier expansion share one visited table and produce the same graph.
     @Test("Small frontiers expand on the CPU with GPU parity.", arguments: [0, 2, Int.max])
     @MainActor
@@ -74,6 +75,7 @@ struct GPUFrontierExpanderTests {
         }
     }
 
+    // swiftlint:disable:next function_body_length
     /// GPU output is retained until completion or a deliberately constrained cache must spill.
     @Test("GPU output dumps at completion or under cache pressure.", arguments: [1 << 20, 8])
     @MainActor
@@ -111,14 +113,15 @@ struct GPUFrontierExpanderTests {
             initialKeys: keys,
             isolation: MainActor.shared,
             outputCacheBudget: cacheBudget,
-            progress: { _, processed in lastProcessed = processed }
-        ) { batch in
-            batches += 1
-            spilledBeforeCompletion = spilledBeforeCompletion || batch.pendingCount > 0
-            #expect(batch.sources.count <= 4096)
-            #expect(batch.targets.count <= 32768)
-            try await sink.write(batch)
-        }
+            progress: { _, processed in lastProcessed = processed },
+            sink: { batch in
+                batches += 1
+                spilledBeforeCompletion = spilledBeforeCompletion || batch.pendingCount > 0
+                #expect(batch.sources.count <= 4096)
+                #expect(batch.targets.count <= 32768)
+                try await sink.write(batch)
+            }
+        )
         #expect(lastProcessed > 0)
         if cacheBudget == 8 {
             #expect(batches > 1)

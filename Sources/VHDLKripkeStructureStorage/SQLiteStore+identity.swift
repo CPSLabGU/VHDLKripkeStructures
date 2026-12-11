@@ -30,11 +30,6 @@ extension SQLiteStore {
         return Int64(bitPattern: hash)
     }
 
-    /// The identity hash using the store's encoder.
-    func hash(_ node: Node) throws -> Int64 {
-        try Self.hash(node, encoder: self.encoder)
-    }
-
     /// Scalar and simple vector keys; indexed expressions are confirmed by full value equality.
     private static func literalKey(_ literal: SignalLiteral) -> String {
         switch literal {
@@ -62,5 +57,10 @@ extension SQLiteStore {
                 return "indexed"
             }
         }
+    }
+
+    /// The identity hash using the store's encoder.
+    func hash(_ node: Node) throws -> Int64 {
+        try Self.hash(node, encoder: self.encoder)
     }
 }

@@ -25,7 +25,7 @@ private enum StoreBackend: String, CaseIterable, Sendable {
 
 /// Tests for the public storage contract, shared by every backend.
 @Suite
-struct KripkeStructureStoreTests {
+struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
 
     /// Create a node with a unique integer property value.
     private func makeNode(_ value: Int) throws -> Node {
@@ -51,6 +51,7 @@ struct KripkeStructureStoreTests {
         )
     }
 
+    /// Verify counts reflect distinct stored nodes, edges, and initial nodes.
     @Test("Counts reflect distinct stored nodes, edges, and initial nodes.", arguments: StoreBackend.allCases)
     fileprivate func testCounts(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()

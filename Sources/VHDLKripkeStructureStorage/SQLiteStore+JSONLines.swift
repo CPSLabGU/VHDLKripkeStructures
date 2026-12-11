@@ -20,6 +20,16 @@ struct SQLiteExportEdge: Sendable {
     let cost: Data
 }
 
+/// The exact cursor for continuing an edge scan, including cost bytes for parallel edges.
+struct SQLiteExportEdgeCursor: Sendable {
+    /// The source node's UUID text.
+    let source: String
+    /// The target node's UUID text.
+    let target: String
+    /// The stored edge cost.
+    let cost: Data
+}
+
 /// Export stored identities directly, without node-value lookups or edge target decoding.
 extension SQLiteStore {
     /// A decoder matching the store's payload encoding.
@@ -31,6 +41,61 @@ extension SQLiteStore {
             nan: "NaN"
         )
         return decoder
+    }
+
+    /// Insert prepared nodes while preserving their serialized identifiers.
+    func importNodes(_ records: [SQLiteImportedNode]) throws {
+        guard !records.isEmpty else { return }
+        let database = try self.database
+        try database.transaction {
+            for record in records {
+                guard
+                    try self.lookup(record.prepared.node, hash: record.prepared.hash, database: database)
+                        == nil
+                else {
+                    throw StorageError.invalidInput(message: "Node or UUID already exists in storage.")
+                }
+                do {
+                    try self.insert(record.prepared, id: record.id, database: database)
+                } catch let error as SQLiteStoreError where error.code & 0xff == SQLITE_CONSTRAINT {
+                    guard try self.contains(record.id, database: database) else { throw error }
+                    throw StorageError.invalidInput(message: "Node or UUID already exists in storage.")
+                }
+            }
+        }
+    }
+
+    /// Mark each imported node initial, rejecting duplicate initial records.
+    func importInitials(_ ids: [UUID]) throws {
+        guard !ids.isEmpty else { return }
+        let database = try self.database
+        try database.transaction {
+            for id in ids {
+                guard try !self.isInitial(node: id) else {
+                    throw StorageError.corruptedStore(message: "Duplicate initial-node record.")
+                }
+                try database.execute("UPDATE nodes SET initial = 1 WHERE id = ?", [.text(id.uuidString)])
+            }
+        }
+    }
+
+    /// Insert imported edges and reuse encoded cost payloads within the batch.
+    func importEdges(_ records: [KripkeStructureEdgeRecord]) throws {
+        guard !records.isEmpty else { return }
+        let database = try self.database
+        try database.transaction {
+            var costs: [Cost: Data] = [:]
+            for record in records {
+                let cost = try costs[record.cost] ?? self.encoder.encode(record.cost)
+                costs[record.cost] = cost
+                try self.insertEdge(
+                    source: record.sourceID.uuidString,
+                    target: record.targetID,
+                    cost: cost,
+                    database: database
+                )
+            }
+        }
     }
 
     /// Page node rows by insertion sequence.
@@ -77,14 +142,11 @@ extension SQLiteStore {
         }
     }
 
-    /// The exact database key for continuing an edge scan, including cost bytes for parallel edges.
-    typealias ExportEdgeCursor = (source: String, target: String, cost: Data)
-
     /// Page transitions in primary-key order, without joining or decoding target nodes.
     func exportEdges(
-        after cursor: ExportEdgeCursor?,
+        after cursor: SQLiteExportEdgeCursor?,
         limit: Int
-    ) throws -> (items: [SQLiteExportEdge], next: ExportEdgeCursor?) {
+    ) throws -> (items: [SQLiteExportEdge], next: SQLiteExportEdgeCursor?) {
         let database = try self.database
         let order = " ORDER BY source, target, cost LIMIT ?"
         var sql = "SELECT source, target, cost FROM edges"
@@ -106,7 +168,7 @@ extension SQLiteStore {
                 )
             }
             guard items.count == limit, let last = items.last else { return (items, nil) }
-            return (items, (last.source, last.target, last.cost))
+            return (items, SQLiteExportEdgeCursor(source: last.source, target: last.target, cost: last.cost))
         }
     }
 }

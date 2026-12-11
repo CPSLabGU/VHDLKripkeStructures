@@ -27,8 +27,28 @@ package struct SQLitePreparedNode: Sendable {
     }
 }
 
+/// One source adjacency list in an indexed insertion batch.
+package struct SQLiteBatchAdjacency: Sendable {
+    /// The source node, either stored or incoming.
+    package let source: SQLiteBatchEndpoint
+    /// The target nodes, either stored or incoming.
+    package let targets: [SQLiteBatchEndpoint]
+    /// The cost shared by this source list.
+    package let cost: Cost
+
+    /// Create an adjacency list for indexed batch insertion.
+    package init(source: SQLiteBatchEndpoint, targets: [SQLiteBatchEndpoint], cost: Cost) {
+        self.source = source
+        self.targets = targets
+        self.cost = cost
+    }
+}
+
+/// A node record prepared for batch import with its source identifier.
 struct SQLiteImportedNode: Sendable {
+    /// The identifier from the source JSON Lines file.
     let id: UUID
+    /// The node and its prepared storage representation.
     let prepared: SQLitePreparedNode
 }
 
@@ -53,31 +73,6 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
-    /// The number of nodes in the store.
-    public var nodeCount: Int {
-        get throws { try self.count("SELECT COUNT(*) FROM nodes") }
-    }
-
-    /// The number of edges in the store.
-    public var edgeCount: Int {
-        get throws { try self.count("SELECT COUNT(*) FROM edges") }
-    }
-
-    /// The number of initial nodes in the store.
-    public var initialNodeCount: Int {
-        get throws { try self.count("SELECT COUNT(*) FROM nodes WHERE initial = 1") }
-    }
-
-    private func count(_ query: String) throws -> Int {
-        let database = try self.database
-        return try database.statement(query) { statement in
-            guard try database.next(statement) else {
-                throw StorageError.corruptedStore(message: "SQLite count query returned no result.")
-            }
-            return Int(sqlite3_column_int64(statement, 0))
-        }
-    }
-
     /// Open a SQLite store, starting with an empty graph unless requested otherwise.
     ///
     /// A nil URL creates an ephemeral SQLite database in memory. Existing files must be databases
@@ -98,18 +93,6 @@ public actor SQLiteStore: KripkeStructureStore {
         self.connection = database
     }
 
-    /// An encoder producing the store's payloads and identity keys; create one per concurrent worker.
-    package static func makeEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.nonConformingFloatEncodingStrategy = .convertToString(
-            positiveInfinity: "+Infinity",
-            negativeInfinity: "-Infinity",
-            nan: "NaN"
-        )
-        return encoder
-    }
-
     /// Construct a store from a versioned JSON Lines graph file.
     ///
     /// The file is decoded incrementally and retains its serialized node IDs.
@@ -126,6 +109,18 @@ public actor SQLiteStore: KripkeStructureStore {
     ) async throws {
         try self.init(fileURL: db, reset: reset)
         try await KripkeStructureStoreJSONLinesImporter.load(from: fileURL, into: self, decoder: decoder)
+    }
+
+    /// An encoder producing the store's payloads and identity keys; create one per concurrent worker.
+    package static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "+Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        return encoder
     }
 
     /// Validate ownership and schema version before creating or resetting a database.
@@ -207,58 +202,6 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
-    func importNodes(_ records: [SQLiteImportedNode]) throws {
-        guard !records.isEmpty else { return }
-        let database = try self.database
-        try database.transaction {
-            for record in records {
-                guard
-                    try self.lookup(record.prepared.node, hash: record.prepared.hash, database: database)
-                        == nil
-                else {
-                    throw StorageError.invalidInput(message: "Node or UUID already exists in storage.")
-                }
-                do {
-                    try self.insert(record.prepared, id: record.id, database: database)
-                } catch let error as SQLiteStoreError where error.code & 0xff == SQLITE_CONSTRAINT {
-                    guard try self.contains(record.id, database: database) else { throw error }
-                    throw StorageError.invalidInput(message: "Node or UUID already exists in storage.")
-                }
-            }
-        }
-    }
-
-    func importInitials(_ ids: [UUID]) throws {
-        guard !ids.isEmpty else { return }
-        let database = try self.database
-        try database.transaction {
-            for id in ids {
-                guard try !self.isInitial(node: id) else {
-                    throw StorageError.corruptedStore(message: "Duplicate initial-node record.")
-                }
-                try database.execute("UPDATE nodes SET initial = 1 WHERE id = ?", [.text(id.uuidString)])
-            }
-        }
-    }
-
-    func importEdges(_ records: [KripkeStructureEdgeRecord]) throws {
-        guard !records.isEmpty else { return }
-        let database = try self.database
-        try database.transaction {
-            var costs: [Cost: Data] = [:]
-            for record in records {
-                let cost = try costs[record.cost] ?? self.encoder.encode(record.cost)
-                costs[record.cost] = cost
-                try self.insertEdge(
-                    source: record.sourceID.uuidString,
-                    target: record.targetID,
-                    cost: cost,
-                    database: database
-                )
-            }
-        }
-    }
-
     /// Atomically intern nodes, preserving input order and repeated values.
     public func addNodes(nodes: [Node]) throws -> [UUID] {
         let database = try self.database
@@ -286,7 +229,7 @@ public actor SQLiteStore: KripkeStructureStore {
     /// Returns the incoming nodes' UUIDs in input order, including equal node values.
     package func addIndexedBatch(
         nodes: [SQLitePreparedNode],
-        adjacency: [(source: SQLiteBatchEndpoint, targets: [SQLiteBatchEndpoint], cost: Cost)]
+        adjacency: [SQLiteBatchAdjacency]
     ) throws -> [UUID] {
         let database = try self.database
         return try database.transaction {
@@ -344,6 +287,141 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
+    /// Atomically merge a graph, preserving existing UUIDs, edges, and initial markers.
+    public func load(structure: KripkeStructure) throws {
+        let database = try self.database
+        try database.transaction {
+            for node in structure.nodes {
+                let id = try self.intern(node, database: database)
+                if structure.initialStates.contains(node) {
+                    try database.execute("UPDATE nodes SET initial = 1 WHERE id = ?", [.text(id.uuidString)])
+                }
+            }
+            for source in structure.edges.keys {
+                guard try self.lookup(source, database: database) != nil else {
+                    throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
+                }
+            }
+            for (source, edges) in structure.edges {
+                guard let id = try self.lookup(source, database: database) else {
+                    throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
+                }
+                _ = try self.insertEdges(edges, source: id, database: database)
+            }
+        }
+    }
+
+    /// Idempotently mark a registered node initial.
+    public func makeInitial(node: UUID) throws {
+        try self.makeInitial(nodes: [node])
+    }
+
+    /// Stream lookup candidates from the index and confirm exact model equality.
+    private func lookup(_ node: Node, database: SQLiteConnection) throws -> UUID? {
+        try self.lookup(node, hash: self.hash(node), database: database)
+    }
+
+    /// Find a value-equal node among rows sharing a precomputed identity hash.
+    func lookup(_ node: Node, hash: Int64, database: SQLiteConnection) throws -> UUID? {
+        try database.statement(
+            "SELECT id, payload FROM nodes WHERE identity = ?",
+            [.integer(hash)]
+        ) {
+            while try database.next($0) {
+                let candidate = try self.decoder.decode(Node.self, from: database.data($0, column: 1))
+                if candidate == node { return try database.uuid($0, column: 0) }
+            }
+            return nil
+        }
+    }
+
+    /// Intern a node within the current transaction.
+    private func intern(_ node: Node, database: SQLiteConnection) throws -> UUID {
+        try self.intern(SQLitePreparedNode(node: node, encoder: self.encoder), database: database)
+    }
+
+    /// Intern a prepared node, reusing its hash for both the lookup and the insert.
+    private func intern(_ prepared: SQLitePreparedNode, database: SQLiteConnection) throws -> UUID {
+        if let id = try self.lookup(prepared.node, hash: prepared.hash, database: database) { return id }
+        let id = self.identifiers.next()
+        try self.insert(prepared, id: id, database: database)
+        return id
+    }
+
+    /// Store a node's original payload and indexed identity.
+    private func insert(_ node: Node, id: UUID, database: SQLiteConnection) throws {
+        try self.insert(SQLitePreparedNode(node: node, encoder: self.encoder), id: id, database: database)
+    }
+
+    /// Store a prepared node's payload and indexed identity.
+    func insert(_ prepared: SQLitePreparedNode, id: UUID, database: SQLiteConnection) throws {
+        try database.execute(
+            "INSERT INTO nodes(id, identity, payload) VALUES (?, ?, ?)",
+            [.text(id.uuidString), .integer(prepared.hash), .blob(prepared.payload)]
+        )
+    }
+
+    /// Append unique edges using UUID references rather than nested target payloads.
+    private func insertEdges(_ edges: [Edge], source: UUID, database: SQLiteConnection) throws -> [UUID] {
+        try edges.map { edge in
+            let target = try self.intern(edge.target, database: database)
+            try self.insertEdge(
+                source: source.uuidString,
+                target: target,
+                cost: self.encoder.encode(edge.cost),
+                database: database
+            )
+            return target
+        }
+    }
+
+    /// Write an edge by UUID, letting foreign keys validate endpoints and the primary key deduplicate.
+    func insertEdge(source: String, target: UUID, cost: Data, database: SQLiteConnection) throws {
+        let query =
+            "INSERT INTO edges(source, target, cost) VALUES (?, ?, ?) "
+            + "ON CONFLICT(source, target, cost) DO NOTHING"
+        try database.execute(
+            query,
+            [.text(source), .text(target.uuidString), .blob(cost)]
+        )
+    }
+
+    /// Read targets through the node table, decoding one complete source list.
+    func readEdges(_ source: UUID, database: SQLiteConnection) throws -> [Edge] {
+        try database.statement(
+            "SELECT nodes.payload, edges.cost FROM edges JOIN nodes ON nodes.id = edges.target "
+                + "WHERE edges.source = ?",
+            [.text(source.uuidString)]
+        ) { statement in
+            var result: [Edge] = []
+            while try database.next(statement) {
+                result.append(
+                    Edge(
+                        target: try self.decoder.decode(Node.self, from: database.data(statement, column: 0)),
+                        cost: try self.decoder.decode(Cost.self, from: database.data(statement, column: 1))
+                    )
+                )
+            }
+            return result
+        }
+    }
+
+    /// Test UUID membership using the unique ID index.
+    func contains(_ id: UUID, database: SQLiteConnection) throws -> Bool {
+        try database.statement("SELECT 1 FROM nodes WHERE id = ?", [.text(id.uuidString)]) {
+            try database.next($0)
+        }
+    }
+
+    /// Validate an edge source or initial-node reference before mutation.
+    private func require(_ id: UUID, database: SQLiteConnection) throws {
+        guard try self.contains(id, database: database) else {
+            throw StorageError.invalidInput(message: "Node does not exist in storage.")
+        }
+    }
+}
+
+extension SQLiteStore {
     /// Read a complete, unordered adjacency list; an unknown source has no edges.
     public func edges(node: UUID) throws -> [Edge] {
         try self.readEdges(node, database: self.database)
@@ -395,35 +473,6 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
-    /// Atomically merge a graph, preserving existing UUIDs, edges, and initial markers.
-    public func load(structure: KripkeStructure) throws {
-        let database = try self.database
-        try database.transaction {
-            for node in structure.nodes {
-                let id = try self.intern(node, database: database)
-                if structure.initialStates.contains(node) {
-                    try database.execute("UPDATE nodes SET initial = 1 WHERE id = ?", [.text(id.uuidString)])
-                }
-            }
-            for source in structure.edges.keys {
-                guard try self.lookup(source, database: database) != nil else {
-                    throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
-                }
-            }
-            for (source, edges) in structure.edges {
-                guard let id = try self.lookup(source, database: database) else {
-                    throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
-                }
-                _ = try self.insertEdges(edges, source: id, database: database)
-            }
-        }
-    }
-
-    /// Idempotently mark a registered node initial.
-    public func makeInitial(node: UUID) throws {
-        try self.makeInitial(nodes: [node])
-    }
-
     /// Atomically mark registered nodes initial.
     public func makeInitial(nodes: [UUID]) throws {
         let database = try self.database
@@ -439,106 +488,5 @@ public actor SQLiteStore: KripkeStructureStore {
     public func reset() throws {
         let database = try self.database
         try database.transaction { try Self.clear(database) }
-    }
-
-    /// Stream lookup candidates from the index and confirm exact model equality.
-    private func lookup(_ node: Node, database: SQLiteConnection) throws -> UUID? {
-        try self.lookup(node, hash: self.hash(node), database: database)
-    }
-
-    /// Find a value-equal node among rows sharing a precomputed identity hash.
-    private func lookup(_ node: Node, hash: Int64, database: SQLiteConnection) throws -> UUID? {
-        try database.statement(
-            "SELECT id, payload FROM nodes WHERE identity = ?",
-            [.integer(hash)]
-        ) {
-            while try database.next($0) {
-                let candidate = try self.decoder.decode(Node.self, from: database.data($0, column: 1))
-                if candidate == node { return try database.uuid($0, column: 0) }
-            }
-            return nil
-        }
-    }
-
-    /// Intern a node within the current transaction.
-    private func intern(_ node: Node, database: SQLiteConnection) throws -> UUID {
-        try self.intern(SQLitePreparedNode(node: node, encoder: self.encoder), database: database)
-    }
-
-    /// Intern a prepared node, reusing its hash for both the lookup and the insert.
-    private func intern(_ prepared: SQLitePreparedNode, database: SQLiteConnection) throws -> UUID {
-        if let id = try self.lookup(prepared.node, hash: prepared.hash, database: database) { return id }
-        let id = self.identifiers.next()
-        try self.insert(prepared, id: id, database: database)
-        return id
-    }
-
-    /// Store a node's original payload and indexed identity.
-    private func insert(_ node: Node, id: UUID, database: SQLiteConnection) throws {
-        try self.insert(SQLitePreparedNode(node: node, encoder: self.encoder), id: id, database: database)
-    }
-
-    /// Store a prepared node's payload and indexed identity.
-    private func insert(_ prepared: SQLitePreparedNode, id: UUID, database: SQLiteConnection) throws {
-        try database.execute(
-            "INSERT INTO nodes(id, identity, payload) VALUES (?, ?, ?)",
-            [.text(id.uuidString), .integer(prepared.hash), .blob(prepared.payload)]
-        )
-    }
-
-    /// Append unique edges using UUID references rather than nested target payloads.
-    private func insertEdges(_ edges: [Edge], source: UUID, database: SQLiteConnection) throws -> [UUID] {
-        try edges.map { edge in
-            let target = try self.intern(edge.target, database: database)
-            try self.insertEdge(
-                source: source.uuidString,
-                target: target,
-                cost: self.encoder.encode(edge.cost),
-                database: database
-            )
-            return target
-        }
-    }
-
-    /// Write an edge by UUID, letting foreign keys validate endpoints and the primary key deduplicate.
-    private func insertEdge(source: String, target: UUID, cost: Data, database: SQLiteConnection) throws {
-        try database.execute(
-            "INSERT INTO edges(source, target, cost) VALUES (?, ?, ?) ON CONFLICT(source, target, cost) DO NOTHING",
-            [.text(source), .text(target.uuidString), .blob(cost)]
-        )
-    }
-
-    /// Read targets through the node table, decoding one complete source list.
-    func readEdges(_ source: UUID, database: SQLiteConnection) throws -> [Edge] {
-        try database.statement(
-            "SELECT nodes.payload, edges.cost FROM edges JOIN nodes ON nodes.id = edges.target "
-                + "WHERE edges.source = ?",
-            [.text(source.uuidString)]
-        ) { statement in
-            var result: [Edge] = []
-            while try database.next(statement) {
-                result.append(
-                    Edge(
-                        target: try self.decoder.decode(Node.self, from: database.data(statement, column: 0)),
-                        cost: try self.decoder.decode(Cost.self, from: database.data(statement, column: 1))
-                    )
-                )
-            }
-            return result
-        }
-    }
-
-    /// Test UUID membership using the unique ID index.
-    private func contains(_ id: UUID, database: SQLiteConnection) throws -> Bool {
-        try database.statement("SELECT 1 FROM nodes WHERE id = ?", [.text(id.uuidString)]) {
-            try database.next($0)
-        }
-    }
-
-    /// Validate an edge source or initial-node reference before mutation.
-    private func require(_ id: UUID, database: SQLiteConnection) throws {
-        guard try self.contains(id, database: database) else {
-            throw StorageError.invalidInput(message: "Node does not exist in storage.")
-        }
     }
 }

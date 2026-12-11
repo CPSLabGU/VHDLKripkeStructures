@@ -4,6 +4,32 @@ import VHDLKripkeStructures
 
 /// Indexed keyset pagination without whole-graph collections.
 extension SQLiteStore {
+    /// The number of nodes in the store.
+    public var nodeCount: Int {
+        get throws { try self.count("SELECT COUNT(*) FROM nodes") }
+    }
+
+    /// The number of edges in the store.
+    public var edgeCount: Int {
+        get throws { try self.count("SELECT COUNT(*) FROM edges") }
+    }
+
+    /// The number of initial nodes in the store.
+    public var initialNodeCount: Int {
+        get throws { try self.count("SELECT COUNT(*) FROM nodes WHERE initial = 1") }
+    }
+
+    /// Read a count from a query that yields one row.
+    private func count(_ query: String) throws -> Int {
+        let database = try self.database
+        return try database.statement(query) { statement in
+            guard try database.next(statement) else {
+                throw StorageError.corruptedStore(message: "SQLite count query returned no result.")
+            }
+            return Int(sqlite3_column_int64(statement, 0))
+        }
+    }
+
     /// Read nodes in insertion order.
     public func nodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<Node> {
         let page = try self.readPage(after: cursor, limit: limit, initial: false)

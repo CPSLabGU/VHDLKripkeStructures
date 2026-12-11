@@ -34,7 +34,8 @@ final class SQLiteConnection {
         var database: OpaquePointer?
         let result = sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
         guard result == SQLITE_OK, let database else {
-            let message = database.map { String(cString: sqlite3_errmsg($0)) } ?? "Cannot open SQLite."
+            let message =
+                database.map { String(cString: sqlite3_errmsg($0)) } ?? "Cannot open SQLite."
             if let database { sqlite3_close(database) }
             throw SQLiteStoreError(code: result, message: message)
         }
@@ -43,15 +44,11 @@ final class SQLiteConnection {
         sqlite3_busy_timeout(database, 5000)
         try self.execute("PRAGMA foreign_keys = ON")
         try self.execute("PRAGMA journal_mode = WAL")
-        // WAL with NORMAL keeps the database consistent; only the latest commits can be lost on power failure.
+        // WAL with NORMAL keeps the database consistent; only the latest commits can be lost
+        // on power failure.
         try self.execute("PRAGMA synchronous = NORMAL")
         try self.execute("PRAGMA cache_size = -\(max(1, cacheSize / 1024))")
         try self.execute("PRAGMA temp_store = FILE")
-    }
-
-    deinit {
-        for statement in self.statements.values { sqlite3_finalize(statement) }
-        sqlite3_close(self.handle)
     }
 
     /// Prepare, bind, and synchronously use a reusable statement.
@@ -164,5 +161,10 @@ final class SQLiteConnection {
                 message: String(cString: sqlite3_errmsg(self.handle))
             )
         }
+    }
+
+    deinit {
+        for statement in self.statements.values { sqlite3_finalize(statement) }
+        sqlite3_close(self.handle)
     }
 }

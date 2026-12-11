@@ -3,55 +3,74 @@ import VHDLKripkeStructures
 
 /// JSON Lines record describing the exported graph format.
 struct KripkeStructureHeader: Codable {
+    /// The record discriminator.
     let type: String
+    /// The format name.
     let format: String
+    /// The format version.
     let version: Int
 }
 
 /// JSON Lines record containing one graph node.
 struct KripkeStructureNodeRecord: Codable, Sendable {
+    /// The record discriminator.
     let type: String
+    /// The node's stable identifier.
     let id: UUID
+    /// The node value.
     let node: Node
 }
 
 /// JSON Lines record marking an initial node.
 struct KripkeStructureInitialRecord: Codable, Sendable {
+    /// The record discriminator.
     let type: String
+    /// The initial node's identifier.
     let nodeID: UUID
 }
 
 /// JSON Lines record containing one directed, costed transition.
 struct KripkeStructureEdgeRecord: Codable, Sendable {
+    /// The record discriminator.
     let type: String
+    /// The source node's identifier.
     let sourceID: UUID
+    /// The target node's identifier.
     let targetID: UUID
+    /// The transition cost.
     let cost: Cost
 }
 
 /// JSON Lines record terminating the export and recording its counts.
 struct KripkeStructureFooter: Codable {
+    /// The record discriminator.
     let type: String
+    /// The exported node count.
     let nodeCount: Int
+    /// The exported initial-node count.
     let initialNodeCount: Int
+    /// The exported edge count.
     let edgeCount: Int
 }
 
 /// Add incremental JSON Lines export to graph stores.
 extension KripkeStructureStore {
 
+    // Keep the storage traversal and atomic-file lifecycle together as one operation.
+    // swiftlint:disable function_body_length cyclomatic_complexity
     /// Write the stored graph as a versioned JSON Lines file without materializing the full graph.
     ///
     /// The output consists of one JSON object per line: a header, node records, initial-node records,
-    /// edge records, and a final count record. Node and edge ordering is unspecified. The `limit` used for
-    /// edge pages counts source edge lists, so a single high-degree node may require memory proportional to
-    /// its outgoing edge count. The caller must prevent store mutation for the duration of this operation.
+    /// edge records, and a final count record. Node and edge ordering is unspecified.
+    /// Edge-page limits count source edge lists, so a single high-degree node may require memory
+    /// proportional to its outgoing edge count. The caller must prevent store mutation for the duration
+    /// of this operation.
     /// The destination is atomically replaced only after the export completes successfully.
     ///
     /// - Parameters:
     ///   - fileURL: Destination file URL. Its parent directory must already exist.
-    ///   - encoder: Encoder used for each individual record. Pretty-printed output is disabled to keep records
-    ///     on single lines.
+    ///   - encoder: Encoder used for each individual record. Pretty-printed output is disabled to keep
+    ///     records on single lines.
     ///   - pageSize: Maximum records fetched per SQLite page, or nodes or source lists for other stores.
     /// - Throws: An error if the store cannot be read, a referenced node is missing, or writing fails.
     public func writeJSONLines(
@@ -282,5 +301,6 @@ extension KripkeStructureStore {
             try fileManager.moveItem(at: temporaryURL, to: fileURL)
         }
     }
+    // swiftlint:enable function_body_length cyclomatic_complexity
 
 }

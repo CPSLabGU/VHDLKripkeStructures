@@ -7,7 +7,7 @@ import VHDLParsing
 
 /// Persistence, identity, and failure tests specific to the SQLite backend.
 @Suite
-struct SQLiteStoreTests {
+struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
     /// Create a uniquely named directory removed by each disk-backed test.
     private func directory() throws -> URL {
         let result = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -198,20 +198,38 @@ struct SQLiteStoreTests {
         let encoder = SQLiteStore.makeEncoder()
         let ids = try await store.addIndexedBatch(
             nodes: try [source, target, target].map { try SQLitePreparedNode(node: $0, encoder: encoder) },
-            adjacency: [(.incoming(0), [.incoming(1), .incoming(2)], firstEdge.cost)]
+            adjacency: [
+                SQLiteBatchAdjacency(
+                    source: .incoming(0),
+                    targets: [.incoming(1), .incoming(2)],
+                    cost: firstEdge.cost
+                )
+            ]
         )
         let targetID = try #require(ids.last)
         #expect(ids == [sourceID, targetID, targetID])
         _ = try await store.addIndexedBatch(
             nodes: [],
-            adjacency: [(.stored(sourceID), [.stored(targetID)], secondEdge.cost)]
+            adjacency: [
+                SQLiteBatchAdjacency(
+                    source: .stored(sourceID),
+                    targets: [.stored(targetID)],
+                    cost: secondEdge.cost
+                )
+            ]
         )
         let missing = try self.node(2)
         let preparedMissing = try SQLitePreparedNode(node: missing, encoder: encoder)
         await #expect(throws: SQLiteStoreError.self) {
             _ = try await store.addIndexedBatch(
                 nodes: [preparedMissing],
-                adjacency: [(.stored(sourceID), [.incoming(0), .stored(UUID())], firstEdge.cost)]
+                adjacency: [
+                    SQLiteBatchAdjacency(
+                        source: .stored(sourceID),
+                        targets: [.incoming(0), .stored(UUID())],
+                        cost: firstEdge.cost
+                    )
+                ]
             )
         }
         let edges = try await store.edges(node: sourceID)
