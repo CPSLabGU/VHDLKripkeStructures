@@ -18,6 +18,8 @@ public actor SQLiteStore: KripkeStructureStore {
     let encoder: JSONEncoder
     /// The decoder used for stored model payloads.
     let decoder: JSONDecoder
+    /// Generates increasing node IDs so index inserts append instead of landing on random pages.
+    private var identifiers = SequentialUUIDGenerator()
 
     /// Obtain the open connection, rejecting operations after closure.
     var database: SQLiteConnection {
@@ -58,14 +60,16 @@ public actor SQLiteStore: KripkeStructureStore {
     ///
     /// A nil URL creates an ephemeral SQLite database in memory. Existing files must be databases
     /// created by this store. Opening does not resume arrangement traversal.
+    /// Databases from older store versions are rebuilt when `reset` is true and rejected otherwise.
     /// - Parameters:
     ///   - fileURL: The database file URL, or nil for an in-memory SQLite database.
     ///   - reset: Whether to clear an existing graph when opening the database.
-    public init(fileURL: URL? = nil, reset: Bool = true) throws {
+    ///   - cacheSize: The SQLite page cache size in bytes.
+    public init(fileURL: URL? = nil, reset: Bool = true, cacheSize: Int = 256 * 1024 * 1024) throws {
         if let fileURL, !fileURL.isFileURL {
             throw StorageError.invalidInput(message: "A file URL is required.")
         }
-        let database = try SQLiteConnection(path: fileURL?.path ?? ":memory:")
+        let database = try SQLiteConnection(path: fileURL?.path ?? ":memory:", cacheSize: cacheSize)
         try Self.configure(database, reset: reset)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -121,19 +125,31 @@ public actor SQLiteStore: KripkeStructureStore {
                 throw StorageError.invalidInput(message: "The file is not a SQLiteStore database.")
             }
             try database.transaction { try Self.createSchema(database) }
-        } else if application != 1_263_752_241 || version != 1 {
+        } else if application == 1_263_752_241, version == 1, reset {
+            try database.transaction {
+                try database.execute("DROP TABLE IF EXISTS edges")
+                try database.execute("DROP TABLE IF EXISTS nodes")
+                try Self.createSchema(database)
+            }
+        } else if application != 1_263_752_241 || version != 2 {
             throw StorageError.corruptedStore(message: "Unsupported SQLiteStore database schema.")
         }
         try database.execute("SELECT sequence, id, identity, payload, initial FROM nodes LIMIT 0")
         try database.execute("SELECT source, target, cost FROM edges LIMIT 0")
-        if reset { try database.transaction { try database.execute("DELETE FROM nodes") } }
+        if reset { try database.transaction { try Self.clear(database) } }
+    }
+
+    /// Delete edges before nodes so foreign-key checks never scan the unindexed edge targets.
+    private static func clear(_ database: SQLiteConnection) throws {
+        try database.execute("DELETE FROM edges")
+        try database.execute("DELETE FROM nodes")
     }
 
     /// Create the versioned graph tables and their bounded-read indexes.
     private static func createSchema(_ database: SQLiteConnection) throws {
         try database.execute(
             "CREATE TABLE nodes(sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, "
-                + "identity BLOB NOT NULL, payload BLOB NOT NULL, initial INTEGER NOT NULL DEFAULT 0)"
+                + "identity INTEGER NOT NULL, payload BLOB NOT NULL, initial INTEGER NOT NULL DEFAULT 0)"
         )
         try database.execute("CREATE INDEX node_identity ON nodes(identity)")
         try database.execute("CREATE INDEX initial_nodes ON nodes(initial, sequence)")
@@ -143,7 +159,7 @@ public actor SQLiteStore: KripkeStructureStore {
                 + "PRIMARY KEY(source, target, cost)) WITHOUT ROWID"
         )
         try database.execute("PRAGMA application_id = 1263752241")
-        try database.execute("PRAGMA user_version = 1")
+        try database.execute("PRAGMA user_version = 2")
     }
 
     /// Close the database and release its prepared statements. Repeated closure is harmless.
@@ -349,12 +365,15 @@ public actor SQLiteStore: KripkeStructureStore {
     /// Clear all graph data atomically without removing the database schema.
     public func reset() throws {
         let database = try self.database
-        try database.transaction { try database.execute("DELETE FROM nodes") }
+        try database.transaction { try Self.clear(database) }
     }
 
     /// Stream lookup candidates from the index and confirm exact model equality.
     private func lookup(_ node: Node, database: SQLiteConnection) throws -> UUID? {
-        try database.statement("SELECT id, payload FROM nodes WHERE identity = ?", [.blob(self.key(node))]) {
+        try database.statement(
+            "SELECT id, payload FROM nodes WHERE identity = ?",
+            [.integer(self.hash(node))]
+        ) {
             while try database.next($0) {
                 let candidate = try self.decoder.decode(Node.self, from: database.data($0, column: 1))
                 if candidate == node { return try database.uuid($0, column: 0) }
@@ -366,7 +385,7 @@ public actor SQLiteStore: KripkeStructureStore {
     /// Intern a node within the current transaction.
     private func intern(_ node: Node, database: SQLiteConnection) throws -> UUID {
         if let id = try self.lookup(node, database: database) { return id }
-        let id = UUID()
+        let id = self.identifiers.next()
         try self.insert(node, id: id, database: database)
         return id
     }
@@ -375,7 +394,7 @@ public actor SQLiteStore: KripkeStructureStore {
     private func insert(_ node: Node, id: UUID, database: SQLiteConnection) throws {
         try database.execute(
             "INSERT INTO nodes(id, identity, payload) VALUES (?, ?, ?)",
-            [.text(id.uuidString), .blob(self.key(node)), .blob(self.encoder.encode(node))]
+            [.text(id.uuidString), .integer(self.hash(node)), .blob(self.encoder.encode(node))]
         )
     }
 

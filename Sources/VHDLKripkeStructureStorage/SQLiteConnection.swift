@@ -27,7 +27,10 @@ final class SQLiteConnection {
     private var statements: [String: OpaquePointer] = [:]
 
     /// Open a database with a bounded page cache and foreign-key enforcement.
-    init(path: String) throws {
+    init(path: String, cacheSize: Int = 256 * 1024 * 1024) throws {
+        guard cacheSize > 0 else {
+            throw StorageError.invalidInput(message: "The SQLite cache size must be positive.")
+        }
         var database: OpaquePointer?
         let result = sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
         guard result == SQLITE_OK, let database else {
@@ -39,7 +42,10 @@ final class SQLiteConnection {
         sqlite3_extended_result_codes(database, 1)
         sqlite3_busy_timeout(database, 5000)
         try self.execute("PRAGMA foreign_keys = ON")
-        try self.execute("PRAGMA cache_size = -4096")
+        try self.execute("PRAGMA journal_mode = WAL")
+        // WAL with NORMAL keeps the database consistent; only the latest commits can be lost on power failure.
+        try self.execute("PRAGMA synchronous = NORMAL")
+        try self.execute("PRAGMA cache_size = -\(max(1, cacheSize / 1024))")
         try self.execute("PRAGMA temp_store = FILE")
     }
 
@@ -104,12 +110,18 @@ final class SQLiteConnection {
 
     /// Read a required UUID column.
     func uuid(_ statement: OpaquePointer, column: Int32) throws -> UUID {
-        guard let text = sqlite3_column_text(statement, column),
-            let value = UUID(uuidString: String(cString: text))
-        else {
+        guard let value = UUID(uuidString: try self.text(statement, column: column)) else {
             throw StorageError.corruptedStore(message: "Invalid stored UUID.")
         }
         return value
+    }
+
+    /// Read a required text column.
+    func text(_ statement: OpaquePointer, column: Int32) throws -> String {
+        guard let text = sqlite3_column_text(statement, column) else {
+            throw StorageError.corruptedStore(message: "Expected stored text.")
+        }
+        return String(cString: text)
     }
 
     /// Run an atomic operation without suspending the owning actor.

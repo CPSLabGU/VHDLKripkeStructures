@@ -19,6 +19,15 @@ extension SQLiteStore {
         return try self.encoder.encode(fields)
     }
 
+    /// A 64-bit FNV-1a digest of the normalized key; collisions are resolved by full value equality.
+    func hash(_ node: Node) throws -> Int64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in try self.key(node) {
+            hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+        }
+        return Int64(bitPattern: hash)
+    }
+
     /// Scalar and simple vector keys; indexed expressions are confirmed by full value equality.
     private func literalKey(_ literal: SignalLiteral) -> String {
         switch literal {

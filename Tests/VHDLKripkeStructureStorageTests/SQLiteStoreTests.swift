@@ -314,7 +314,7 @@ struct SQLiteStoreTests {
         try await store.makeInitial(nodes: ids)
         do {
             let connection = try SQLiteConnection(path: databaseURL.path)
-            try connection.execute("UPDATE nodes SET identity = X'00'")
+            try connection.execute("UPDATE nodes SET identity = 0")
         }
         #expect(try await store.id(node: source) == nil)
         try await store.writeJSONLines(to: fileURL, pageSize: 1)
@@ -342,7 +342,7 @@ struct SQLiteStoreTests {
         let node = try self.node(1)
         let id = try await store.addNode(node: node)
         let connection = try SQLiteConnection(path: file.path)
-        try connection.execute("PRAGMA user_version = 2")
+        try connection.execute("PRAGMA user_version = 3")
         #expect(throws: (any Error).self) { try SQLiteStore(fileURL: file) }
         #expect(try await store.nodes(ids: [id]) == [node])
         await store.close()
@@ -372,6 +372,92 @@ struct SQLiteStoreTests {
             return try connection.uuid($0, column: 0)
         }
         #expect(preserved == id)
+    }
+
+    /// Rebuild legacy databases only when the caller allows their graph to be discarded.
+    @Test("Version 1 databases are rebuilt on reset and rejected otherwise.")
+    func versionOneUpgrade() async throws {
+        let directory = try self.directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("legacy.sqlite")
+        do {
+            let connection = try SQLiteConnection(path: file.path)
+            try connection.execute(
+                "CREATE TABLE nodes(sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, "
+                    + "identity BLOB NOT NULL, payload BLOB NOT NULL, initial INTEGER NOT NULL DEFAULT 0)"
+            )
+            try connection.execute(
+                "CREATE TABLE edges(source TEXT NOT NULL, target TEXT NOT NULL, cost BLOB NOT NULL, "
+                    + "PRIMARY KEY(source, target, cost)) WITHOUT ROWID"
+            )
+            try connection.execute("PRAGMA application_id = 1263752241")
+            try connection.execute("PRAGMA user_version = 1")
+        }
+        #expect(throws: (any Error).self) { try SQLiteStore(fileURL: file, reset: false) }
+        let store = try SQLiteStore(fileURL: file)
+        let node = try self.node(0)
+        let id = try await store.addNode(node: node)
+        await store.close()
+        let reopened = try SQLiteStore(fileURL: file, reset: false)
+        #expect(try await reopened.id(node: node) == id)
+        await reopened.close()
+    }
+
+    /// Distinct nodes sharing an identity hash remain separate and are found by value.
+    @Test("Identity hash collisions are resolved by node equality.")
+    func hashCollisions() async throws {
+        let directory = try self.directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("collisions.sqlite")
+        let store = try SQLiteStore(fileURL: file)
+        let first = try self.node(1)
+        let second = try self.node(2)
+        let secondID = try await store.addNode(node: second)
+        let firstID = try await store.addNode(node: first)
+        let hash = try await store.hash(first)
+        let connection = try SQLiteConnection(path: file.path)
+        try connection.execute("UPDATE nodes SET identity = ?", [.integer(hash)])
+        #expect(firstID != secondID)
+        #expect(try await store.id(node: first) == firstID)
+        #expect(try await store.addNode(node: first) == firstID)
+        #expect(try await store.nodeCount == 2)
+        await store.close()
+    }
+
+    /// Generated IDs increase in both byte and string order, carrying across the counter's halves.
+    @Test("Generated node IDs increase monotonically.")
+    func sequentialIDs() async throws {
+        var generator = SequentialUUIDGenerator(timestamp: 1, counter: (UInt64(1) << 52) - 3)
+        let ids = (0..<6).map { _ in generator.next() }
+        #expect(ids.map(\.uuidString) == ids.map(\.uuidString).sorted())
+        #expect(Set(ids).count == ids.count)
+        #expect(ids.allSatisfy { $0.uuidString.dropFirst(14).first == "7" })
+        let store = try SQLiteStore()
+        let stored = try await store.addNodes(nodes: try (0..<20).map { try self.node($0) })
+        #expect(stored.map(\.uuidString) == stored.map(\.uuidString).sorted())
+        await store.close()
+    }
+
+    /// Custom key strategies bypass raw payload copying and still round-trip.
+    @Test("SQLite export re-encodes records for custom key strategies.")
+    func customKeyExport() async throws {
+        let directory = try self.directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("snake.jsonl")
+        let store = try SQLiteStore()
+        let source = try self.node(0)
+        let target = try self.node(1)
+        let ids = try await store.addNodesAndEdges(nodes: [source], edges: [[self.edge(target)]])
+        try await store.makeInitial(nodes: ids)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        try await store.writeJSONLines(to: file, encoder: encoder)
+        let content = try String(contentsOf: file, encoding: .utf8)
+        #expect(content.contains("\"node_id\""))
+        #expect(content.contains("\"source_id\""))
+        #expect(content.contains("\"current_state\""))
+        #expect(!content.contains("\"currentState\""))
+        await store.close()
     }
 
     /// Reject malformed and stale cursors without integer overflow at large limits.

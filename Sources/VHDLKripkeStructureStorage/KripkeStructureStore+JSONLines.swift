@@ -108,15 +108,16 @@ extension KripkeStructureStore {
             if buffer.count >= bufferSize { try flush() }
         }
 
-        func writePages<Record: Codable & Sendable, Cursor: Sendable>(
-            _ fetch: (Cursor?) async throws -> (items: [Record], next: Cursor?)
+        func writePages<Row: Sendable, Cursor: Sendable>(
+            _ fetch: (Cursor?) async throws -> (items: [Row], next: Cursor?),
+            _ write: (Row) throws -> Void
         ) async throws -> Int {
             var cursor: Cursor?
             var count = 0
             repeat {
                 try Task.checkCancellation()
                 let page = try await fetch(cursor)
-                for record in page.items { try writeLine(record) }
+                for row in page.items { try write(row) }
                 count += page.items.count
                 cursor = page.next
             } while cursor != nil
@@ -128,11 +129,74 @@ extension KripkeStructureStore {
         )
 
         if let sqlite = self as? SQLiteStore {
-            nodeCount = try await writePages { try await sqlite.exportNodes(after: $0, limit: pageSize) }
+            let decoder = SQLiteStore.makeDecoder()
+            // Stored payloads only differ from re-encoded records in key spelling.
+            var raw = false
+            if case .useDefaultKeys = lineEncoder.keyEncodingStrategy { raw = true }
+
+            func writeRaw(_ parts: [Data]) throws {
+                let count = parts.reduce(1) { $0 + $1.count }
+                if count >= bufferSize - buffer.count { try flush() }
+                for part in parts { buffer.append(part) }
+                buffer.append(0x0A)
+                if buffer.count >= bufferSize { try flush() }
+            }
+
+            func quoted(_ text: String) -> Data { Data("\"\(text)\"".utf8) }
+
+            nodeCount = try await writePages {
+                try await sqlite.exportNodes(after: $0, limit: pageSize)
+            } _: { (row: SQLiteExportNode) in
+                if raw {
+                    try writeRaw([
+                        Data("{\"type\":\"node\",\"id\":".utf8), quoted(row.id), Data(",\"node\":".utf8),
+                        row.payload, Data("}".utf8),
+                    ])
+                } else {
+                    guard let id = UUID(uuidString: row.id) else {
+                        throw StorageError.corruptedStore(message: "Invalid stored UUID.")
+                    }
+                    let node = try decoder.decode(Node.self, from: row.payload)
+                    try writeLine(KripkeStructureNodeRecord(type: "node", id: id, node: node))
+                }
+            }
             initialNodeCount = try await writePages {
                 try await sqlite.exportInitials(after: $0, limit: pageSize)
+            } _: { (id: String) in
+                if raw {
+                    try writeRaw([Data("{\"type\":\"initial\",\"nodeID\":".utf8), quoted(id), Data("}".utf8)])
+                } else {
+                    guard let uuid = UUID(uuidString: id) else {
+                        throw StorageError.corruptedStore(message: "Invalid stored UUID.")
+                    }
+                    try writeLine(KripkeStructureInitialRecord(type: "initial", nodeID: uuid))
+                }
             }
-            edgeCount = try await writePages { try await sqlite.exportEdges(after: $0, limit: pageSize) }
+            edgeCount = try await writePages {
+                try await sqlite.exportEdges(after: $0, limit: pageSize)
+            } _: { (row: SQLiteExportEdge) in
+                if raw {
+                    try writeRaw([
+                        Data("{\"type\":\"edge\",\"sourceID\":".utf8), quoted(row.source),
+                        Data(",\"targetID\":".utf8), quoted(row.target), Data(",\"cost\":".utf8), row.cost,
+                        Data("}".utf8),
+                    ])
+                } else {
+                    guard let source = UUID(uuidString: row.source), let target = UUID(uuidString: row.target)
+                    else {
+                        throw StorageError.corruptedStore(message: "Invalid stored UUID.")
+                    }
+                    let cost = try decoder.decode(Cost.self, from: row.cost)
+                    try writeLine(
+                        KripkeStructureEdgeRecord(
+                            type: "edge",
+                            sourceID: source,
+                            targetID: target,
+                            cost: cost
+                        )
+                    )
+                }
+            }
         } else {
             var nodesCursor: StoreCursor?
             repeat {

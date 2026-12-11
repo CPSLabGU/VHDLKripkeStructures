@@ -2,24 +2,56 @@ import CSQLite
 import Foundation
 import VHDLKripkeStructures
 
+/// A stored node row exported without decoding its payload.
+struct SQLiteExportNode: Sendable {
+    /// The node's UUID text.
+    let id: String
+    /// The node's stored JSON payload.
+    let payload: Data
+}
+
+/// A stored edge row exported without decoding its endpoints or cost.
+struct SQLiteExportEdge: Sendable {
+    /// The source node's UUID text.
+    let source: String
+    /// The target node's UUID text.
+    let target: String
+    /// The edge's stored JSON cost.
+    let cost: Data
+}
+
 /// Export stored identities directly, without node-value lookups or edge target decoding.
 extension SQLiteStore {
-    /// Page node records by insertion sequence.
+    /// A decoder matching the store's payload encoding.
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "+Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        return decoder
+    }
+
+    /// Page node rows by insertion sequence.
     func exportNodes(after cursor: Int64?, limit: Int) throws -> (
-        items: [KripkeStructureNodeRecord], next: Int64?
+        items: [SQLiteExportNode], next: Int64?
     ) {
         let database = try self.database
         return try database.statement(
             "SELECT sequence, id, payload FROM nodes WHERE sequence > ? ORDER BY sequence LIMIT ?",
             [.integer(cursor ?? 0), .integer(Int64(limit))]
         ) { statement in
-            var items: [KripkeStructureNodeRecord] = []
+            var items: [SQLiteExportNode] = []
             var last = cursor
             while try database.next(statement) {
                 last = sqlite3_column_int64(statement, 0)
-                let id = try database.uuid(statement, column: 1)
-                let node = try self.decoder.decode(Node.self, from: database.data(statement, column: 2))
-                items.append(KripkeStructureNodeRecord(type: "node", id: id, node: node))
+                items.append(
+                    SQLiteExportNode(
+                        id: try database.text(statement, column: 1),
+                        payload: try database.data(statement, column: 2)
+                    )
+                )
             }
             return (items, items.count == limit ? last : nil)
         }
@@ -29,22 +61,17 @@ extension SQLiteStore {
     func exportInitials(
         after cursor: Int64?,
         limit: Int
-    ) throws -> (items: [KripkeStructureInitialRecord], next: Int64?) {
+    ) throws -> (items: [String], next: Int64?) {
         let database = try self.database
         return try database.statement(
             "SELECT sequence, id FROM nodes WHERE initial = 1 AND sequence > ? ORDER BY sequence LIMIT ?",
             [.integer(cursor ?? 0), .integer(Int64(limit))]
         ) { statement in
-            var items: [KripkeStructureInitialRecord] = []
+            var items: [String] = []
             var last = cursor
             while try database.next(statement) {
                 last = sqlite3_column_int64(statement, 0)
-                items.append(
-                    KripkeStructureInitialRecord(
-                        type: "initial",
-                        nodeID: try database.uuid(statement, column: 1)
-                    )
-                )
+                items.append(try database.text(statement, column: 1))
             }
             return (items, items.count == limit ? last : nil)
         }
@@ -57,7 +84,7 @@ extension SQLiteStore {
     func exportEdges(
         after cursor: ExportEdgeCursor?,
         limit: Int
-    ) throws -> (items: [KripkeStructureEdgeRecord], next: ExportEdgeCursor?) {
+    ) throws -> (items: [SQLiteExportEdge], next: ExportEdgeCursor?) {
         let database = try self.database
         let order = " ORDER BY source, target, cost LIMIT ?"
         var sql = "SELECT source, target, cost FROM edges"
@@ -68,28 +95,18 @@ extension SQLiteStore {
         }
         values.append(.integer(Int64(limit)))
         return try database.statement(sql + order, values) { statement in
-            var items: [KripkeStructureEdgeRecord] = []
-            var last: ExportEdgeCursor?
+            var items: [SQLiteExportEdge] = []
             while try database.next(statement) {
-                let source = try database.uuid(statement, column: 0)
-                let target = try database.uuid(statement, column: 1)
-                let cost = try database.data(statement, column: 2)
                 items.append(
-                    KripkeStructureEdgeRecord(
-                        type: "edge",
-                        sourceID: source,
-                        targetID: target,
-                        cost: try self.decoder.decode(Cost.self, from: cost)
+                    SQLiteExportEdge(
+                        source: try database.text(statement, column: 0),
+                        target: try database.text(statement, column: 1),
+                        cost: try database.data(statement, column: 2)
                     )
                 )
-                if items.count == limit,
-                    let sourceText = sqlite3_column_text(statement, 0),
-                    let targetText = sqlite3_column_text(statement, 1)
-                {
-                    last = (String(cString: sourceText), String(cString: targetText), cost)
-                }
             }
-            return (items, last)
+            guard items.count == limit, let last = items.last else { return (items, nil) }
+            return (items, (last.source, last.target, last.cost))
         }
     }
 }
