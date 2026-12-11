@@ -118,7 +118,7 @@ enum KripkeStructureStoreJSONLinesImporter {
                     if let sqlite {
                         pendingNodes.append(record)
                         if pendingNodes.count >= Self.batchSize {
-                            try await sqlite.importNodes(pendingNodes)
+                            try await Self.flushNodes(pendingNodes, into: sqlite)
                             pendingNodes.removeAll(keepingCapacity: true)
                         }
                     } else {
@@ -132,7 +132,7 @@ enum KripkeStructureStoreJSONLinesImporter {
                         )
                     }
                     if let sqlite, !pendingNodes.isEmpty {
-                        try await sqlite.importNodes(pendingNodes)
+                        try await Self.flushNodes(pendingNodes, into: sqlite)
                         pendingNodes.removeAll(keepingCapacity: true)
                     }
                     phase = 1
@@ -151,7 +151,7 @@ enum KripkeStructureStoreJSONLinesImporter {
                     initialNodeCount += 1
                 case .edge(let record):
                     if let sqlite, !pendingNodes.isEmpty {
-                        try await sqlite.importNodes(pendingNodes)
+                        try await Self.flushNodes(pendingNodes, into: sqlite)
                         pendingNodes.removeAll(keepingCapacity: true)
                     }
                     if let sqlite, !pendingInitials.isEmpty {
@@ -188,7 +188,7 @@ enum KripkeStructureStoreJSONLinesImporter {
                     }
                 case .end(let footer):
                     if let sqlite, !pendingNodes.isEmpty {
-                        try await sqlite.importNodes(pendingNodes)
+                        try await Self.flushNodes(pendingNodes, into: sqlite)
                         pendingNodes.removeAll(keepingCapacity: true)
                     }
                     if let sqlite {
@@ -223,6 +223,40 @@ enum KripkeStructureStoreJSONLinesImporter {
         }
     }
     // swiftlint:enable function_body_length cyclomatic_complexity
+
+    private static func flushNodes(_ records: [KripkeStructureNodeRecord], into sqlite: SQLiteStore)
+        async throws
+    {
+        guard !records.isEmpty else { return }
+        let workers = min(max(1, ProcessInfo.processInfo.activeProcessorCount), max(1, records.count / 64))
+        guard workers > 1 else {
+            try await sqlite.importNodes(Self.prepareNodes(records[...]))
+            return
+        }
+        let size = (records.count + workers - 1) / workers
+        let prepared = try await withThrowingTaskGroup(of: (Int, [SQLiteImportedNode]).self) { group in
+            for start in stride(from: 0, to: records.count, by: size) {
+                let chunk = records[start..<min(start + size, records.count)]
+                group.addTask { (start, try Self.prepareNodes(chunk)) }
+            }
+            var chunks: [(Int, [SQLiteImportedNode])] = []
+            for try await chunk in group { chunks.append(chunk) }
+            return chunks.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
+        try await sqlite.importNodes(prepared)
+    }
+
+    private static func prepareNodes(_ records: ArraySlice<KripkeStructureNodeRecord>) throws
+        -> [SQLiteImportedNode]
+    {
+        let encoder = SQLiteStore.makeEncoder()
+        return try records.map { record in
+            try SQLiteImportedNode(
+                id: record.id,
+                prepared: SQLitePreparedNode(node: record.node, encoder: encoder)
+            )
+        }
+    }
 
     /// Resolve target nodes and write one complete outgoing edge list.
     private static func flushEdges<Store: KripkeStructureStore>(

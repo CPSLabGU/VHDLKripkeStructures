@@ -105,6 +105,31 @@ struct SQLiteStoreJSONLinesTests {
         ]
     }
 
+    /// Verify the property sort preserves the existing persisted identity key.
+    @Test("SQLite identity keys preserve the original property ordering.")
+    func identityKeyCompatibility() throws {
+        let names = ["Zulu", "alpha", "BRAVO", "delta", "Charlie", "xray", "Echo", "foxtrot"]
+        var properties: [VariableName: SignalLiteral] = [:]
+        for name in names {
+            properties[try #require(VariableName(rawValue: name))] = .integer(value: 42)
+        }
+        let state = try #require(VariableName(rawValue: "StartState"))
+        let node = Node(
+            type: .read,
+            currentState: state,
+            executeOnEntry: true,
+            nextState: state,
+            properties: properties
+        )
+        var fields = ["read", "startstate", "true", "startstate"]
+        for name in properties.keys.sorted() {
+            fields.append(name.rawValue.lowercased())
+            fields.append("integer:42")
+        }
+        let encoder = SQLiteStore.makeEncoder()
+        #expect(try SQLiteStore.key(node, encoder: encoder) == encoder.encode(fields))
+    }
+
     /// Verify complete graph fidelity across batch boundaries.
     @Test("SQLite stream import preserves multiple batches of nodes, initials, and edges.")
     func batchRoundTrip() async throws {
@@ -130,6 +155,66 @@ struct SQLiteStoreJSONLinesTests {
             #expect(Set(try await restored.edges(node: ids[index])) == Set(edgeLists[index]))
         }
         await restored.close()
+    }
+
+    /// Verify parallel preparation retains streamed insertion order.
+    @Test("SQLite stream import preserves node order across batches.")
+    func preservesNodeOrder() async throws {
+        let directory = try self.directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("ordered.jsonl")
+        let nodes = try (0...1024).map { try self.node($0) }
+        let ids = nodes.map { _ in UUID() }
+        let header = try self.line(
+            KripkeStructureHeader(type: "header", format: "KripkeStructureJSONLines", version: 1)
+        )
+        let records = try zip(ids, nodes)
+            .map {
+                try self.line(KripkeStructureNodeRecord(type: "node", id: $0.0, node: $0.1))
+            }
+        try Data(([header] + records + [self.footer()]).joined(separator: "\n").utf8).write(to: file)
+        let store = try await SQLiteStore(contentsOfJSONLines: file)
+        #expect(try await store.nodes(after: nil, limit: 1026).items == nodes)
+        #expect(try await store.ids(nodes: nodes) == ids.map { Optional($0) })
+        await store.close()
+    }
+
+    /// Verify duplicate IDs and unrelated SQLite failures remain distinguishable.
+    @Test("SQLite import reports duplicate IDs and preserves other constraint errors.")
+    func nodeInsertErrors() async throws {
+        let directory = try self.directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("constraints.sqlite")
+        let store = try SQLiteStore(fileURL: file)
+        let encoder = SQLiteStore.makeEncoder()
+        let id = UUID()
+        let first = try SQLiteImportedNode(
+            id: id,
+            prepared: SQLitePreparedNode(node: self.node(0), encoder: encoder)
+        )
+        let duplicate = try SQLiteImportedNode(
+            id: id,
+            prepared: SQLitePreparedNode(node: self.node(1), encoder: encoder)
+        )
+        do {
+            try await store.importNodes([first, duplicate])
+            Issue.record("Expected duplicate UUID rejection.")
+        } catch StorageError.invalidInput(let message) {
+            #expect(message == "Node or UUID already exists in storage.")
+        }
+        #expect(try await store.nodeCount == 0)
+        try await store.importNodes([first])
+        let connection = try SQLiteConnection(path: file.path)
+        try connection.execute(
+            "CREATE TRIGGER reject_node BEFORE INSERT ON nodes BEGIN SELECT RAISE(ABORT, 'test failure'); END"
+        )
+        let other = try SQLiteImportedNode(
+            id: UUID(),
+            prepared: SQLitePreparedNode(node: self.node(2), encoder: encoder)
+        )
+        await #expect(throws: SQLiteStoreError.self) { try await store.importNodes([other]) }
+        #expect(try await store.nodeCount == 1)
+        await store.close()
     }
 
     /// Verify invalid data also removes already committed batches.

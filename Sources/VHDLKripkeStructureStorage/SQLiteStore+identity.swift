@@ -12,8 +12,10 @@ extension SQLiteStore {
             node.executeOnEntry ? "true" : "false",
             node.nextState.rawValue.lowercased(),
         ]
-        for (name, literal) in node.properties.sorted(by: { $0.key < $1.key }) {
-            fields.append(name.rawValue.lowercased())
+        let properties = node.properties.map { (name: $0.key.rawValue.lowercased(), literal: $0.value) }
+            .sorted { $0.name < $1.name }
+        for (name, literal) in properties {
+            fields.append(name)
             fields.append(Self.literalKey(literal))
         }
         return try encoder.encode(fields)

@@ -27,6 +27,11 @@ package struct SQLitePreparedNode: Sendable {
     }
 }
 
+struct SQLiteImportedNode: Sendable {
+    let id: UUID
+    let prepared: SQLitePreparedNode
+}
+
 /// A disk-backed graph store with atomic writes and bounded, indexed reads.
 public actor SQLiteStore: KripkeStructureStore {
     /// The connection, absent after explicit closure.
@@ -202,18 +207,23 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
-    func importNodes(_ records: [KripkeStructureNodeRecord]) throws {
+    func importNodes(_ records: [SQLiteImportedNode]) throws {
         guard !records.isEmpty else { return }
         let database = try self.database
         try database.transaction {
             for record in records {
-                let prepared = try SQLitePreparedNode(node: record.node, encoder: self.encoder)
-                guard try self.lookup(record.node, hash: prepared.hash, database: database) == nil,
-                    try !self.contains(record.id, database: database)
+                guard
+                    try self.lookup(record.prepared.node, hash: record.prepared.hash, database: database)
+                        == nil
                 else {
                     throw StorageError.invalidInput(message: "Node or UUID already exists in storage.")
                 }
-                try self.insert(prepared, id: record.id, database: database)
+                do {
+                    try self.insert(record.prepared, id: record.id, database: database)
+                } catch let error as SQLiteStoreError where error.code & 0xff == SQLITE_CONSTRAINT {
+                    guard try self.contains(record.id, database: database) else { throw error }
+                    throw StorageError.invalidInput(message: "Node or UUID already exists in storage.")
+                }
             }
         }
     }
