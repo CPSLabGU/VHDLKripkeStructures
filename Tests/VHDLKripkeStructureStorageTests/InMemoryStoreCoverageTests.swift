@@ -111,21 +111,14 @@ struct InMemoryStoreCoverageTests {
     func testMalformedLoadRollsBackEdges() async throws {
         let store = InMemoryStore()
         let original = try makeNode(0)
-        let added = try makeNode(1)
+        let first = try makeNode(1)
         let target = try makeNode(2)
         let originalID = try await store.addNode(node: original)
         let edge = makeEdge(target: target)
-        var orderedEdges: [Node: [Edge]]?
-        for value in 10..<110 {
-            let missing = try makeNode(value)
-            let candidate: [Node: [Edge]] = [added: [edge], missing: [edge]]
-            if Array(candidate.keys).first == added {
-                orderedEdges = candidate
-                break
-            }
-        }
-        let edges = try #require(orderedEdges)
-        let malformed = KripkeStructure(nodes: [added], edges: edges, initialStates: [added])
+        let second = try makeNode(3)
+        let edges: [Node: [Edge]] = [first: [edge], second: [edge]]
+        let validSource = try #require(edges.keys.first)
+        let malformed = KripkeStructure(nodes: [validSource], edges: edges, initialStates: [validSource])
 
         await #expect(throws: (any Error).self) { try await store.load(structure: malformed) }
 
@@ -133,11 +126,12 @@ struct InMemoryStoreCoverageTests {
         #expect(try await store.edgeCount == 0)
         #expect(try await store.nodes(after: nil, limit: .max).items == [original])
         #expect(try await store.id(node: original) == originalID)
-        let replacementID = try await store.addNode(node: added)
-        #expect(try await store.nodes(ids: [replacementID]) == [added])
+        let replacementID = try await store.addNode(node: first)
+        #expect(try await store.nodes(ids: [replacementID]) == [first])
     }
 }
 
+/// Add helper function.
 extension InMemoryStore {
 
     /// Remove only the node payload, leaving its indexes intact to simulate store corruption.
