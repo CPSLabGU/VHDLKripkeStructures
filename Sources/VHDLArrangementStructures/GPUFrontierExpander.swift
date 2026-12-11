@@ -1313,7 +1313,7 @@ final class GPUFrontierExpander {
                             scratch: Self.pointer(scratch, UInt32.self),
                             candidates: candidates
                         )
-                        var nodeCount = self.counter.contents().load(as: UInt32.self)
+                        let nodeCount = self.counter.contents().load(as: UInt32.self)
                         var table = FrontierVisitedTable(
                             ids: Self.pointer(self.tableId, UInt32.self),
                             keys: Self.pointer(self.tableKey, UInt64.self),
