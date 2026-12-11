@@ -30,6 +30,33 @@ final class GPUFrontierExpander {
 
     }
 
+    /// Counters describing the most recent exploration's GPU usage.
+    struct Statistics: CustomStringConvertible {
+        /// Outer exploration steps, each counting successors for one chunk of discovered nodes.
+        var steps = 0
+        /// Steps that expanded fewer than 1,024 nodes.
+        var smallSteps = 0
+        /// Nodes expanded across all steps.
+        var expandedNodes = 0
+        /// The largest chunk expanded in one step.
+        var largestStep = 0
+        /// Command buffers committed, including deduplication passes and rehashes.
+        var submissions = 0
+        /// Time spent blocked in `waitUntilCompleted`.
+        var gpuWait = Duration.zero
+
+        /// A one-line summary for benchmark logs.
+        var description: String {
+            let average = self.steps == 0 ? 0 : Double(self.expandedNodes) / Double(self.steps)
+            let perSubmission =
+                self.submissions == 0 ? Duration.zero : self.gpuWait / self.submissions
+            return "GPU steps: \(self.steps) (\(self.smallSteps) under 1024 nodes) | "
+                + "Average nodes per step: \(average.formatted(.number.precision(.fractionLength(1)))) | "
+                + "Largest step: \(self.largestStep) | Submissions: \(self.submissions) | "
+                + "GPU wait: \(self.gpuWait) (\(perSubmission) per submission)"
+        }
+    }
+
     /// The most instances the shader supports.
     private static let maxInstances = 64
 
@@ -363,6 +390,9 @@ final class GPUFrontierExpander {
     private let candProbe: MTLBuffer
 
     // swiftlint:enable missing_docs
+
+    /// GPU usage counters for the most recent streaming exploration.
+    private(set) var statistics = Statistics()
 
     /// The number of combined nodes discovered so far.
     private var nodeCount: Int {
@@ -885,17 +915,23 @@ final class GPUFrontierExpander {
 
     /// Encode and execute a command buffer, waiting for it to finish.
     private func run(_ encode: (MTLComputeCommandEncoder) -> Void) {
-        guard let commandBuffer = self.queue.makeCommandBuffer(),
-            let encoder = commandBuffer.makeComputeCommandEncoder()
-        else {
-            fatalError("Failed to create a GPU command buffer.")
-        }
-        encode(encoder)
-        encoder.endEncoding()
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        guard commandBuffer.status == .completed else {
-            fatalError("GPU command failed: \(String(describing: commandBuffer.error))")
+        // Command buffers and encoders are autoreleased; long loops never drain the ambient pool.
+        autoreleasepool {
+            guard let commandBuffer = self.queue.makeCommandBuffer(),
+                let encoder = commandBuffer.makeComputeCommandEncoder()
+            else {
+                fatalError("Failed to create a GPU command buffer.")
+            }
+            encode(encoder)
+            encoder.endEncoding()
+            commandBuffer.commit()
+            let start = ContinuousClock.now
+            commandBuffer.waitUntilCompleted()
+            self.statistics.gpuWait += start.duration(to: .now)
+            self.statistics.submissions += 1
+            guard commandBuffer.status == .completed else {
+                fatalError("GPU command failed: \(String(describing: commandBuffer.error))")
+            }
         }
     }
 
@@ -1008,6 +1044,7 @@ final class GPUFrontierExpander {
         if let outputCacheBudget, outputCacheBudget < 0 {
             throw StorageError.invalidInput(message: "GPU output cache budget cannot be negative.")
         }
+        self.statistics = Statistics()
         self.counter.contents().storeBytes(of: 0, as: UInt32.self)
         memset(self.tableId.contents(), 0xFF, self.tableCapacity * 4)
         memset(self.claim.contents(), 0xFF, self.tableCapacity * 4)
@@ -1152,6 +1189,10 @@ final class GPUFrontierExpander {
             while processed < self.nodeCount {
                 try Task.checkCancellation()
                 let chunk = min(chunkLimit, self.nodeCount - processed)
+                self.statistics.steps += 1
+                self.statistics.expandedNodes += chunk
+                self.statistics.largestStep = max(self.statistics.largestStep, chunk)
+                if chunk < 1024 { self.statistics.smallSteps += 1 }
                 if chunk > chunkCapacity {
                     if self.device.currentAllocatedSize >= workingLimit {
                         try await flush(isolation: isolation)
@@ -1253,6 +1294,7 @@ final class GPUFrontierExpander {
         }
         print(
             "\nCompletely explored Kripke structures in \(exploreTime).\n"
+                + "\(self.statistics)\n"
                 + "Flushing buffers. This may take some time."
         )
         let elapsedTime = try await clock.measure {
