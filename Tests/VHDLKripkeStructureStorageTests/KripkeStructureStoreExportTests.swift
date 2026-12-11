@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import VHDLKripkeStructures
-import VHDLKripkeStructureStorage
+@testable import VHDLKripkeStructureStorage
 import VHDLParsing
 
 /// Tests for incremental store export.
@@ -98,6 +98,70 @@ struct KripkeStructureStoreExportTests {
         #expect(try Data(contentsOf: fileURL) == original)
     }
 
+    /// Verify empty stores export only the header and zero-count footer records.
+    @Test("Empty stores export a header and zero-count footer.")
+    func testEmptyStoreExport() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("empty.jsonl")
+        let store = InMemoryStore()
+
+        try await store.writeJSONLines(to: fileURL, pageSize: 1)
+
+        let lines = try String(contentsOf: fileURL, encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == 2)
+        let header = try #require(
+            try JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any]
+        )
+        let footer = try #require(
+            try JSONSerialization.jsonObject(with: Data(lines[1].utf8)) as? [String: Any]
+        )
+        #expect(header["type"] as? String == "header")
+        #expect(footer["type"] as? String == "end")
+        #expect(footer["nodeCount"] as? Int == 0)
+        #expect(footer["initialNodeCount"] as? Int == 0)
+        #expect(footer["edgeCount"] as? Int == 0)
+    }
+
+    /// Verify non-file URLs and missing parent directories are rejected before replacement.
+    @Test("Exporter rejects non-file URLs and destinations with missing parents.")
+    func testInvalidExportDestinations() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = InMemoryStore()
+        let remoteURL = try #require(URL(string: "https://example.com/graph.jsonl"))
+        let missingParentURL = directory.appendingPathComponent("missing/graph.jsonl")
+
+        await #expect(throws: (any Error).self) {
+            try await store.writeJSONLines(to: remoteURL)
+        }
+        await #expect(throws: (any Error).self) {
+            try await store.writeJSONLines(to: missingParentURL)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    /// Verify a node read failure preserves the destination and removes the temporary export.
+    @Test("Mid-export read failures preserve the destination and remove temporary files.")
+    func testReadFailurePreservesDestination() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("graph.jsonl")
+        let original = Data("existing graph".utf8)
+        try original.write(to: fileURL)
+        let store = InMemoryStore()
+        let id = try await store.addNode(node: makeNode(1))
+        await store.removePayloadForExportTesting(id)
+
+        await #expect(throws: (any Error).self) { try await store.writeJSONLines(to: fileURL) }
+
+        #expect(try Data(contentsOf: fileURL) == original)
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                == [fileURL.lastPathComponent]
+        )
+    }
+
     /// Verify a successful export replaces an existing destination atomically.
     @Test("Successful export atomically replaces an existing destination.")
     func testExportReplacesDestination() async throws {
@@ -189,5 +253,13 @@ struct KripkeStructureStoreExportTests {
                 try await InMemoryStore(contentsOfJSONLines: fileURL)
             }
         }
+    }
+}
+
+extension InMemoryStore {
+
+    /// Remove a node payload while leaving its indexes intact to induce an export read failure.
+    fileprivate func removePayloadForExportTesting(_ id: UUID) {
+        self.nodes[id] = nil
     }
 }
