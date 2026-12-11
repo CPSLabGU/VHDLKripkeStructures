@@ -1,0 +1,36 @@
+#if canImport(Metal)
+import Metal
+
+/// GPU exploration for the independent store-only processor.
+extension StoreJobProcessor {
+    /// Attempt GPU folding without changing the pending CPU jobs if preparation is unsupported.
+    func expandGPU(pending: [PendingJob]) async throws -> Bool {
+        guard !pending.isEmpty else { return true }
+        guard MTLCreateSystemDefaultDevice() != nil,
+            var input = try await StoreGPUInput.prepare(
+                arrangement: self.arrangement,
+                components: self.components
+            ),
+            let expander = GPUFrontierExpander(storeInput: input)
+        else { return false }
+        let keys = pending.compactMap { input.key(ids: $0.componentIDs) }
+        guard keys.count == pending.count else { return false }
+        input.releaseShaderTables()
+        let sink = StoreGPUOutput(
+            arrangement: self.arrangement,
+            components: self.components,
+            input: input,
+            output: self.output
+        )
+        try await expander.exploreStreaming(
+            initialKeys: keys,
+            isolation: self,
+            progress: { pending, processed in
+                self.reportGPUProgress(pending: pending, processed: processed)
+            },
+            sink: { batch in try await sink.write(batch) }
+        )
+        return true
+    }
+}
+#endif

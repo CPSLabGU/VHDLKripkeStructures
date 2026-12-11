@@ -1,5 +1,6 @@
 import Foundation
 import VHDLKripkeStructures
+import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
 
@@ -18,11 +19,38 @@ extension KripkeStructure {
     )
         async
     {
-        let processor = JobProcessor()
-        let structure = await processor.combineKripkeStructures(
+        let structure: KripkeStructure
+        do {
+            let processor = JobProcessor(store: InMemoryStore())
+            structure = try await processor.combineKripkeStructures(
+                arrangement: arrangement,
+                kripkeStructures: kripkeStructures,
+                engine: engine
+            )
+        } catch {
+            fatalError("Failed to construct arrangement Kripke structure: \(error)")
+        }
+        self.init(nodes: structure.nodes, edges: structure.edges, initialStates: structure.initialStates)
+    }
+
+    /// Create an arrangement Kripke structure using a caller-provided graph store.
+    /// - Parameters:
+    ///   - arrangement: The arrangement containing the machines.
+    ///   - kripkeStructures: The component structures keyed by machine instance.
+    ///   - engine: The engine used to explore the combined graph.
+    ///   - store: The store used to accumulate generated graph data.
+    /// - Throws: An error if storage or graph construction fails.
+    public convenience init<Store: KripkeStructureStore>(
+        arrangement: Arrangement,
+        kripkeStructures: [LLFSMInstance: KripkeStructure],
+        engine: Engine,
+        store: Store
+    ) async throws {
+        let processor = JobProcessor(store: store)
+        let structure = try await processor.combineKripkeStructures(
             arrangement: arrangement,
             kripkeStructures: kripkeStructures,
-            engine: engine,
+            engine: engine
         )
         self.init(nodes: structure.nodes, edges: structure.edges, initialStates: structure.initialStates)
     }

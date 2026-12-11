@@ -4,17 +4,17 @@ import VHDLParsing
 /// Add helper functions to Arrangement.
 extension Arrangement {
     /// The set of external variable names.
-    var externalVariablesSet: Set<ArrangementVariableName> {
+    @inlinable var externalVariablesSet: Set<ArrangementVariableName> {
         Set(self.externalSignals.map(\.name) + self.signals.map(\.name))
     }
 
     /// The set of global variables.
-    var globalVariables: Set<ArrangementVariableName> {
+    @inlinable var globalVariables: Set<ArrangementVariableName> {
         Set(self.signals.map(\.name))
     }
 
     /// The renamed external variables in each machine.
-    var externalMappings: [MachineInstanceName: [ArrangementVariableName: MachineVariableName]] {
+    @inlinable var externalMappings: [MachineInstanceName: [ArrangementVariableName: MachineVariableName]] {
         let machines = self.machines.map {
             let mappings = $0.value.mappings.filter { externalVariablesSet.contains($0.source) }
             let mappingsDictionary = Dictionary(
@@ -33,7 +33,9 @@ extension Arrangement {
     }
 
     /// The reverse relationship of `externalMappings`.
-    var reverseExternalMappings: [MachineInstanceName: [MachineVariableName: ArrangementVariableName]] {
+    @inlinable var reverseExternalMappings:
+        [MachineInstanceName: [MachineVariableName: ArrangementVariableName]]
+    {
         let machines = self.machines.map {
             let mappings = $0.value.mappings.filter { externalVariablesSet.contains($0.source) }
             let reverseMappings = Dictionary(
@@ -52,7 +54,7 @@ extension Arrangement {
     }
 
     /// The starting state of the global variables.
-    var startState: [ArrangementVariableName: SignalLiteral] {
+    @inlinable var startState: [ArrangementVariableName: SignalLiteral] {
         let globals = self.signals.map {
             ($0.name, $0.defaultValue?.literal ?? $0.type.signal.default)
         }
@@ -60,7 +62,7 @@ extension Arrangement {
     }
 
     /// All instances including machines and sub-arrangements.
-    var allInstances: [LLFSMInstance] {
+    @inlinable var allInstances: [LLFSMInstance] {
         let machineInstances = Array(self.machines.keys)
         let arrangementInstances = Array(self.arrangements.keys)
         guard Set(machineInstances.map(\.name)).isDisjoint(with: arrangementInstances.map(\.name)) else {
@@ -70,6 +72,7 @@ extension Arrangement {
     }
 
     /// Fetch the external variable definitions for an instance.
+    @inlinable
     func externals(instance: LLFSMInstance) -> [MachineVariableName: PortSignal] {
         guard let machineMapping = self.machines[instance] else {
             guard let arrangementMapping = self.arrangements[instance] else {

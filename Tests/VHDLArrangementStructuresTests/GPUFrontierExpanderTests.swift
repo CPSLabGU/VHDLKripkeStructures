@@ -1,13 +1,181 @@
 #if canImport(Metal)
+import Foundation
 import Testing
 @testable import VHDLArrangementStructures
 import VHDLKripkeStructures
+import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
 
 /// Test suite for `GPUFrontierExpander`.
 @Suite
-struct GPUFrontierExpanderTests {
+struct GPUFrontierExpanderTests {  // swiftlint:disable:this type_body_length
+
+    // swiftlint:disable function_body_length
+    /// CPU, GPU, and mixed frontier expansion share one visited table and produce the same graph.
+    @Test("Small frontiers expand on the CPU with GPU parity.", arguments: [0, 2, Int.max])
+    @MainActor
+    func testCPUFrontierParity(cpuFrontierLimit: Int) async throws {
+        let arrangement = Arrangement.pingPongQuickTimerArrangement
+        let pingPong = InMemoryStore()
+        let quickTimer = InMemoryStore()
+        try await pingPong.load(structure: .pingPong)
+        try await quickTimer.load(structure: .quickTimer)
+        let components: [LLFSMInstance: any KripkeStructureStore] = [
+            .pingPong(): pingPong, .quickTimer(): quickTimer,
+        ]
+        let input = try #require(
+            try await StoreGPUInput.prepare(arrangement: arrangement, components: components)
+        )
+        let expander = try #require(GPUFrontierExpander(storeInput: input))
+        var factors: [[UUID]] = []
+        for instance in input.instances {
+            let store = try #require(components[instance])
+            let mapping = try #require(arrangement.reverseExternalMappings[instance.name])
+            let nodes = try await store.initialNodes(after: nil, limit: .max).items
+                .filter { node in
+                    node.properties.allSatisfy { property in
+                        guard let name = mapping[property.key], arrangement.globalVariables.contains(name)
+                        else {
+                            return true
+                        }
+                        return arrangement.startState[name] == property.value
+                    }
+                }
+            factors.append(try await store.ids(nodes: nodes).map { try #require($0) })
+        }
+        var keys: [UInt64] = []
+        for ids in factors.lazyCartesianProduct { keys.append(try #require(input.key(ids: ids))) }
+        let output = InMemoryStore()
+        let sink = StoreGPUOutput(
+            arrangement: arrangement,
+            components: components,
+            input: input,
+            output: output
+        )
+        try await expander.exploreStreaming(
+            initialKeys: keys,
+            isolation: MainActor.shared,
+            cpuFrontierLimit: cpuFrontierLimit
+        ) { batch in
+            try await sink.write(batch)
+        }
+        let statistics = expander.statistics
+        if cpuFrontierLimit == 0 { #expect(statistics.cpuSteps == 0) }
+        if cpuFrontierLimit == .max { #expect(statistics.cpuSteps == statistics.steps) }
+        let expected = KripkeStructure.combinedStructure
+        let initialIDs = try await output.ids(nodes: Array(expected.initialStates))
+        #expect(initialIDs.allSatisfy { $0 != nil })
+        try await output.makeInitial(nodes: initialIDs.compactMap { $0 })
+        let actual = try await KripkeStructure(store: output, pageSize: 1)
+        #expect(Set(actual.nodes) == Set(expected.nodes))
+        #expect(actual.nodes.count == expected.nodes.count)
+        for node in expected.nodes {
+            #expect(Set(actual.edges[node] ?? []) == Set(expected.edges[node] ?? []))
+        }
+    }
+
+    /// GPU output is retained until completion or a deliberately constrained cache must spill.
+    @Test("GPU output dumps at completion or under cache pressure.", arguments: [1 << 20, 8])
+    @MainActor
+    func testStoreStreaming(cacheBudget: Int) async throws {
+        let arrangement = Arrangement.pingPongArrangement
+        let component = InMemoryStore()
+        try await component.load(structure: .pingPongSingle)
+        var input = try #require(
+            try await StoreGPUInput.prepare(
+                arrangement: arrangement,
+                components: [.pingPong(): component]
+            )
+        )
+        let expander = try #require(GPUFrontierExpander(storeInput: input))
+        #expect(expander.instanceNodes.isEmpty)
+        input.releaseShaderTables()
+        #expect(input.edgeTargets.isEmpty)
+        let output = try SQLiteStore()
+        let initial = try await component.initialNodes(after: nil, limit: .max).items
+        let ids = try await component.ids(nodes: initial)
+        let keys = try ids.map { id in
+            let id = try #require(id)
+            return try #require(input.key(ids: [id]))
+        }
+        let sink = StoreGPUOutput(
+            arrangement: arrangement,
+            components: [.pingPong(): component],
+            input: input,
+            output: output
+        )
+        var batches = 0
+        var spilledBeforeCompletion = false
+        var lastProcessed = 0
+        try await expander.exploreStreaming(
+            initialKeys: keys,
+            isolation: MainActor.shared,
+            outputCacheBudget: cacheBudget,
+            progress: { _, processed in lastProcessed = processed },
+            sink: { batch in
+                batches += 1
+                spilledBeforeCompletion = spilledBeforeCompletion || batch.pendingCount > 0
+                #expect(batch.sources.count <= 4096)
+                #expect(batch.targets.count <= 32768)
+                try await sink.write(batch)
+            }
+        )
+        #expect(lastProcessed > 0)
+        if cacheBudget == 8 {
+            #expect(batches > 1)
+            #expect(spilledBeforeCompletion)
+        } else {
+            #expect(batches == 1)
+            #expect(!spilledBeforeCompletion)
+        }
+        for node in initial {
+            let combined = Node(
+                node: CombinedNode(nodes: [node], instances: [.pingPong()]),
+                arrangement: arrangement
+            )
+            let id = try #require(try await output.id(node: combined))
+            try await output.makeInitial(node: id)
+        }
+        let expected = await KripkeStructure(
+            arrangement: arrangement,
+            kripkeStructures: [.pingPong(): .pingPongSingle],
+            engine: .GPU
+        )
+        let actual = try await KripkeStructure(store: output, pageSize: 1)
+        #expect(Set(actual.nodes) == Set(expected.nodes))
+        #expect(actual.initialStates == expected.initialStates)
+        for node in expected.nodes {
+            #expect(Set(actual.edges[node] ?? []) == Set(expected.edges[node] ?? []))
+        }
+        await output.close()
+    }
+
+    // swiftlint:enable function_body_length
+
+    /// GPU and CPU store-only construction preserve the established multi-machine graph.
+    @Test("GPU store-only construction matches CPU and legacy folding.")
+    func testStoreOnlyGPUParity() async throws {
+        let pingPong = InMemoryStore()
+        let quickTimer = try SQLiteStore()
+        try await pingPong.load(structure: .pingPong)
+        try await quickTimer.load(structure: .quickTimer)
+        let output = try SQLiteStore()
+        try await Arrangement.pingPongQuickTimerArrangement.buildKripkeStructure(
+            componentStores: [.pingPong(): pingPong, .quickTimer(): quickTimer],
+            into: output,
+            engine: .GPU
+        )
+        let actual = try await KripkeStructure(store: output, pageSize: 1)
+        let expected = KripkeStructure.combinedStructure
+        #expect(Set(actual.nodes) == Set(expected.nodes))
+        #expect(actual.initialStates == expected.initialStates)
+        for node in expected.nodes {
+            #expect(Set(actual.edges[node] ?? []) == Set(expected.edges[node] ?? []))
+        }
+        await output.close()
+        await quickTimer.close()
+    }
 
     /// Packed keys preserve each machine's local node id.
     @Test("Packed keys round-trip combined machine nodes.")
@@ -93,6 +261,54 @@ struct GPUFrontierExpanderTests {
         #expect(!progressWasReported)
     }
 
+    /// A growing frontier retains every transition when scratch buffers expand.
+    @Test("GPU exploration handles a growing frontier.")
+    func testGrowingFrontier() throws {
+        let first = KripkeStructure.pingPong.nodes[0]
+        let successors = (0..<8)
+            .map { index in
+                Node(
+                    type: .write,
+                    currentState: first.currentState,
+                    executeOnEntry: first.executeOnEntry,
+                    nextState: .ping,
+                    properties: first.properties.merging([.counter: .integer(value: index)]) { _, new in new }
+                )
+            }
+        var edges = Dictionary(
+            uniqueKeysWithValues: successors.map { ($0, [Edge(target: first, cost: .write)]) }
+        )
+        edges[first] = successors.map { Edge(target: $0, cost: .read) }
+        let structure = KripkeStructure(nodes: [first] + successors, edges: edges, initialStates: [first])
+        let instance = MachineInstance.pingPong()
+        let expander = try #require(
+            GPUFrontierExpander(
+                arrangement: .pingPongArrangement,
+                kripkeStructures: [instance: structure]
+            )
+        )
+        let initialKey = try #require(expander.key(for: CombinedNode(nodes: [first], instances: [instance])))
+        let exploration = expander.explore(initialKeys: [initialKey]) { _, _ in }
+
+        try #require(exploration.keys.count == 9)
+        try #require(exploration.edgeCounts.sorted() == Array(repeating: UInt32(1), count: 8) + [8])
+        try #require(exploration.edgeTargets.count == 16)
+        let initialIndex = try #require(exploration.keys.firstIndex(of: initialKey))
+        var edgeOffset = 0
+        for (index, edgeCount) in exploration.edgeCounts.enumerated() {
+            let end = edgeOffset + Int(edgeCount)
+            let targets = exploration.edgeTargets[edgeOffset..<end]
+            if index == initialIndex {
+                #expect(targets.count == 8)
+                #expect(Set(targets).count == 8)
+                #expect(!targets.contains(UInt32(initialIndex)))
+            } else {
+                #expect(Array(targets) == [UInt32(initialIndex)])
+            }
+            edgeOffset = end
+        }
+    }
+
     /// GPU traversal reaches a cycle once while retaining duplicate transitions.
     @Test("GPU exploration preserves duplicate cyclic edges.")
     func testExplorationPreservesDuplicateCyclicEdges() throws {
@@ -158,6 +374,13 @@ struct GPUFrontierExpanderTests {
             structures: structures
         )
         let exploration = expander.explore(initialKeys: initialKeys) { _, _ in }
+        var edgeOffset = 0
+        for edgeCount in exploration.edgeCounts {
+            let end = edgeOffset + Int(edgeCount)
+            let targets = exploration.edgeTargets[edgeOffset..<end]
+            #expect(Set(targets).count == targets.count)
+            edgeOffset = end
+        }
         let actual = try materialize(
             exploration: exploration,
             initialKeys: initialKeys,

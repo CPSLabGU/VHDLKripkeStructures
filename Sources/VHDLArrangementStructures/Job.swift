@@ -5,46 +5,48 @@ import VHDLParsing
 // swiftlint:disable type_name
 
 /// The jobs that need to be processed when creating an arrangements Kripke structure.
+@usableFromInline
 final class Job: Equatable, Hashable, Codable, Sendable {
 
     /// The underlying node.
-    let node: CombinedNode
+    @usableFromInline let node: CombinedNode
 
     /// The arrangement this job belongs to.
-    let arrangement: Arrangement
+    @usableFromInline let arrangement: Arrangement
 
     /// The properties of the node scoped to the arrangement.
-    var properties: [VariableName: SignalLiteral] {
+    @inlinable var properties: [VariableName: SignalLiteral] {
         self.node.properties(arrangement: self.arrangement)
     }
 
     /// The global variables in this job.
-    var globalProperties: [ArrangementVariableName: SignalLiteral] {
+    @inlinable var globalProperties: [ArrangementVariableName: SignalLiteral] {
         let globals = self.arrangement.globalVariables
         return Dictionary(uniqueKeysWithValues: self.properties.filter { globals.contains($0.key) })
     }
 
     /// The current state of the node to process.
-    var currentState: VariableName {
+    @inlinable var currentState: VariableName {
         node.name
     }
 
     /// The next state of the node to process.
-    var nextState: VariableName {
+    @inlinable var nextState: VariableName {
         node.nextState
     }
 
     /// Whether to execute the node on entry.
-    var executeOnEntry: Bool {
+    @inlinable var executeOnEntry: Bool {
         node.executeOnEntry
     }
 
     /// The type of the node.
-    var type: NodeType {
+    @inlinable var type: NodeType {
         node.type
     }
 
     /// Creates a job from a combined node and an arrangement.
+    @inlinable
     init(
         node: CombinedNode,
         arrangement: Arrangement
@@ -54,11 +56,13 @@ final class Job: Equatable, Hashable, Codable, Sendable {
     }
 
     /// Equality operation.
+    @inlinable
     static func == (lhs: Job, rhs: Job) -> Bool {
         lhs.node == rhs.node && lhs.arrangement == rhs.arrangement
     }
 
     /// Hashing function.
+    @inlinable
     func hash(into hasher: inout Hasher) {
         hasher.combine(self.node)
         hasher.combine(self.arrangement)

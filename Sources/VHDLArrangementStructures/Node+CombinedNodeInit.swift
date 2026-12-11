@@ -4,6 +4,7 @@ import VHDLMachines
 /// Add conversion from ``CombinedNode``.
 extension Node {
     /// Conversion from ``CombinedNode``.
+    @inlinable
     convenience init(node: CombinedNode) {
         self.init(
             type: node.type,
@@ -15,6 +16,7 @@ extension Node {
     }
 
     /// Conversion from ``CombinedNode``.
+    @inlinable
     convenience init(node: CombinedNode, arrangement: Arrangement) {
         self.init(
             type: node.type,

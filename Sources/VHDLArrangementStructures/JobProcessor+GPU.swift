@@ -13,7 +13,7 @@ extension JobProcessor {
         arrangement: Arrangement,
         kripkeStructures: [MachineInstance: KripkeStructure],
         progress: (Int, Int) -> Void
-    ) async -> Bool {
+    ) async throws -> Bool {
         guard let expander = GPUFrontierExpander(arrangement: arrangement, kripkeStructures: kripkeStructures)
         else {
             return false
@@ -57,8 +57,7 @@ extension JobProcessor {
                         Edge(target: nodes[Int(exploration.edgeTargets[$0])], cost: cost)
                     }
             }
-        self.nodes = Set(nodes)
-        self.allEdges = Dictionary(uniqueKeysWithValues: zip(nodes, edges))
+        _ = try await self.store.addNodesAndEdges(nodes: nodes, edges: edges)
         return true
     }
 

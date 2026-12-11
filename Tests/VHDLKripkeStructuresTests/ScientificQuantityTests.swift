@@ -210,6 +210,12 @@ struct ScientificQuantityTests {
         #expect(0.0 == ScientificQuantity.zero)
         let value = Double(2000.0)
         #expect(ScientificQuantity(floatLiteral: value) == quantity)
+        let scientificNotation = 1.0e16
+        #expect(String(scientificNotation) == "1e+16")
+        #expect(
+            ScientificQuantity(floatLiteral: scientificNotation)
+                == ScientificQuantity(coefficient: 1, exponent: 16)
+        )
     }
 
     /// Test `siValue` computes the correct value.

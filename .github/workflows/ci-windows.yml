@@ -66,6 +66,44 @@ on:
 
 jobs:
   ci-windows:
-    uses: cpslabgu/swift-workflows/.github/workflows/ci-windows.yml@main
-    secrets:
-      SSH_PRIVATE_KEY: ${{ secrets.WORKFLOWS_SSH_PRIVATE_KEY }}
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        build_mode: [debug, release]
+
+    steps:
+      - name: Setup Swift
+        uses: SwiftyLab/setup-swift@latest
+        with:
+          swift-version: '6.4'
+
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup SSH key
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.WORKFLOWS_SSH_PRIVATE_KEY }}
+
+      - name: Install SQLite
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install sqlite3:x64-windows --classic
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin" >> $env:GITHUB_PATH
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $sqlite = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          swift package purge-cache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          swift build -c ${{ matrix.build_mode }} -Xcc "-I$sqlite\include" -Xlinker "/LIBPATH:$sqlite\lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $sqlite = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          swift test -c ${{ matrix.build_mode }} -Xcc "-I$sqlite\include" -Xlinker "/LIBPATH:$sqlite\lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

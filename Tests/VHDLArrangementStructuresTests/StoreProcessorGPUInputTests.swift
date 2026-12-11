@@ -1,0 +1,187 @@
+import Foundation
+import Testing
+@testable import VHDLArrangementStructures
+import VHDLKripkeStructures
+import VHDLKripkeStructureStorage
+import VHDLMachines
+
+/// Direct coverage for packed store input preparation and store-backed traversal.
+@Suite
+struct StoreProcessorGPUInputTests {
+
+    /// Create a component graph whose initial state's outgoing edges disagree on cost.
+    private func inconsistentCostStructure() throws -> KripkeStructure {
+        let structure = KripkeStructure.pingPong
+        let source = try #require(structure.nodes.first)
+        let targets = Array(structure.nodes.filter { $0 != source }.prefix(2))
+        try #require(targets.count == 2)
+        let energy = ScientificQuantity(coefficient: 0, exponent: 0)
+        let edges = [
+            Edge(
+                target: targets[0],
+                cost: Cost(time: ScientificQuantity(coefficient: 1, exponent: 0), energy: energy)
+            ),
+            Edge(
+                target: targets[1],
+                cost: Cost(time: ScientificQuantity(coefficient: 2, exponent: 0), energy: energy)
+            ),
+        ]
+        return KripkeStructure(
+            nodes: structure.nodes,
+            edges: [source: edges],
+            initialStates: [source]
+        )
+    }
+
+    /// Preparation builds aligned shader tables and rejects malformed packed keys.
+    @Test("Store GPU input encodes aligned tables and validates packed keys.")
+    func testStoreGPUInputTablesAndKeys() async throws {
+        let component = InMemoryStore()
+        try await component.load(structure: .pingPong)
+        let arrangement = Arrangement.pingPongArrangement
+        let input = try #require(
+            try await StoreGPUInput.prepare(
+                arrangement: arrangement,
+                components: [.pingPong(): component]
+            )
+        )
+
+        #expect(input.instances == [.pingPong()])
+        #expect(input.nodeIDs[0].count == KripkeStructure.pingPong.nodes.count)
+        #expect(input.edgeStarts.count == input.nodeIDs[0].count)
+        #expect(input.edgeCounts.count == input.nodeIDs[0].count)
+        #expect(input.edgeTargets.count == input.edgeStatic.count)
+        #expect(input.edgeTargets.count == input.constraintStarts.count)
+        #expect(input.edgeTargets.count == input.constraintCounts.count)
+        #expect(input.constraintGlobals.count == input.constraintValues.count)
+        #expect(input.contributionKinds.count == input.nodeIDs[0].count * input.globalCount)
+        #expect(input.contributionValues.count == input.contributionKinds.count)
+        #expect(input.maxEdges == max(1, input.edgeCounts.map(Int.init).max() ?? 0))
+        #expect(input.edgeStatic.allSatisfy { $0 <= 1 })
+        #expect(input.contributionKinds.allSatisfy { $0 <= 2 })
+
+        for id in input.nodeIDs[0] {
+            let key = try #require(input.key(ids: [id]))
+            #expect(try input.ids(key: key) == [id])
+        }
+        #expect(input.key(ids: [UUID()]) == nil)
+
+        let singleNodeStore = InMemoryStore()
+        let singleNode = try #require(KripkeStructure.pingPong.nodes.first)
+        try await singleNodeStore.load(
+            structure: KripkeStructure(nodes: [singleNode], edges: [:], initialStates: [])
+        )
+        let singleNodeInput = try #require(
+            try await StoreGPUInput.prepare(
+                arrangement: arrangement,
+                components: [.pingPong(): singleNodeStore]
+            )
+        )
+        let invalidLocalIndex = UInt64(singleNodeInput.masks[0]) << UInt64(singleNodeInput.shifts[0])
+        #expect(throws: (any Error).self) { try singleNodeInput.ids(key: invalidLocalIndex) }
+    }
+
+    /// Preparation returns nil for empty component stores and reports missing stores.
+    @Test("Store GPU input handles empty and missing component stores.")
+    func testStoreGPUInputUnsupportedStores() async throws {
+        let arrangement = Arrangement.pingPongArrangement
+        let empty = InMemoryStore()
+        #expect(
+            try await StoreGPUInput.prepare(
+                arrangement: arrangement,
+                components: [.pingPong(): empty]
+            ) == nil
+        )
+        await #expect(throws: (any Error).self) {
+            try await StoreGPUInput.prepare(arrangement: arrangement, components: [:])
+        }
+    }
+
+    /// Releasing staging memory keeps packed-key decoding metadata intact.
+    @Test("GPU shader tables can be released without losing key metadata.")
+    func testReleaseShaderTables() async throws {
+        let component = InMemoryStore()
+        try await component.load(structure: .pingPong)
+        var input = try #require(
+            try await StoreGPUInput.prepare(
+                arrangement: .pingPongArrangement,
+                components: [.pingPong(): component]
+            )
+        )
+        let id = try #require(input.nodeIDs[0].first)
+
+        input.releaseShaderTables()
+
+        #expect(input.nodeBase.isEmpty)
+        #expect(input.edgeStarts.isEmpty)
+        #expect(input.edgeCounts.isEmpty)
+        #expect(input.edgeTargets.isEmpty)
+        #expect(input.edgeStatic.isEmpty)
+        #expect(input.constraintStarts.isEmpty)
+        #expect(input.constraintCounts.isEmpty)
+        #expect(input.constraintGlobals.isEmpty)
+        #expect(input.constraintValues.isEmpty)
+        #expect(input.contributionKinds.isEmpty)
+        #expect(input.contributionValues.isEmpty)
+        let key = try #require(input.key(ids: [id]))
+        #expect(try input.ids(key: key) == [id])
+    }
+
+    /// GPU preparation rejects component sources whose transitions do not share one cost.
+    @Test("Store GPU input rejects inconsistent component transition costs.")
+    func testGPUInputRejectsInconsistentCosts() async throws {
+        let component = InMemoryStore()
+        try await component.load(structure: try self.inconsistentCostStructure())
+
+        await #expect(throws: (any Error).self) {
+            try await StoreGPUInput.prepare(
+                arrangement: .pingPongArrangement,
+                components: [.pingPong(): component]
+            )
+        }
+    }
+
+    /// Combined-node decoding validates arity before reading component payloads.
+    @Test("Store processor rejects combined jobs with the wrong component count.")
+    func testCombinedNodeRejectsWrongComponentCount() async {
+        await #expect(throws: (any Error).self) {
+            try await StoreJobProcessor<InMemoryStore>
+                .combinedNode(
+                    ids: [],
+                    instances: [.pingPong()],
+                    components: [:]
+                )
+        }
+    }
+
+    /// CPU traversal reports a component state that has no outgoing transitions.
+    @Test("Store processor rejects a component state without successors.")
+    func testStoreProcessorRejectsNoSuccessors() async throws {
+        let node = try #require(KripkeStructure.pingPong.nodes.first)
+        let component = InMemoryStore()
+        try await component.load(
+            structure: KripkeStructure(nodes: [node], edges: [:], initialStates: [node])
+        )
+        let processor = StoreJobProcessor(
+            arrangement: Arrangement.pingPongArrangement,
+            components: [.pingPong(): component],
+            output: InMemoryStore()
+        )
+
+        await #expect(throws: (any Error).self) { try await processor.run(engine: .CPU) }
+    }
+
+    /// CPU expansion enforces the same common-cost rule as GPU preparation.
+    @Test("Store processor rejects inconsistent component transition costs.")
+    func testStoreProcessorRejectsInconsistentCosts() async throws {
+        let component = InMemoryStore()
+        try await component.load(structure: try self.inconsistentCostStructure())
+        let processor = StoreJobProcessor(
+            arrangement: Arrangement.pingPongArrangement,
+            components: [.pingPong(): component],
+            output: InMemoryStore()
+        )
+
+        await #expect(throws: (any Error).self) { try await processor.run(engine: .CPU) }
+    }
+}

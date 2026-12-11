@@ -4,34 +4,35 @@ import VHDLMachines
 import VHDLParsing
 
 /// A collection of nodes that need to be processed when creating an Arrangements Kripke structure.
+@usableFromInline
 final class CombinedNode: Hashable, Codable, Sendable, Equatable, CustomStringConvertible {
     /// The nodes sharing the same instance of execution.
-    let nodes: [Node]
+    @usableFromInline let nodes: [Node]
 
     /// The instances associated with these nodes.
-    let instances: [LLFSMInstance]
+    @usableFromInline let instances: [LLFSMInstance]
 
     /// The name of the instance associated with these nodes.
-    var instanceNames: [MachineInstanceName] {
+    @inlinable var instanceNames: [MachineInstanceName] {
         self.instances.map(\.name)
     }
 
     /// The type of the combined node.
-    let type: NodeType
+    @usableFromInline let type: NodeType
 
     /// The debug description of the combined node.
-    var description: String {
+    @inlinable var description: String {
         self.nodes.indices.map { "\(self.instanceNames[$0].rawValue): \(self.nodes[$0].description)" }
             .joined(separator: "\n")
     }
 
     /// Whether all nodes in the combined node execute onEntry.
-    var executeOnEntry: Bool {
+    @inlinable var executeOnEntry: Bool {
         nodes.allSatisfy(\.executeOnEntry)
     }
 
     /// The name of the combined node.
-    var name: VariableName {
+    @inlinable var name: VariableName {
         let underscores = 2 * (self.instances.count - 1)
         let availableCharacters = 255 - underscores
         let charactersPerInstance = availableCharacters / instances.count
@@ -51,7 +52,7 @@ final class CombinedNode: Hashable, Codable, Sendable, Equatable, CustomStringCo
     }
 
     /// The name of the next state.
-    var nextState: VariableName {
+    @inlinable var nextState: VariableName {
         let underscores = 2 * (self.instances.count - 1)
         let availableCharacters = 255 - underscores
         let charactersPerInstance = availableCharacters / instances.count
@@ -102,17 +103,20 @@ final class CombinedNode: Hashable, Codable, Sendable, Equatable, CustomStringCo
     }
 
     /// Equality conformance.
+    @inlinable
     static func == (lhs: CombinedNode, rhs: CombinedNode) -> Bool {
         lhs.nodes == rhs.nodes && lhs.instances == rhs.instances
     }
 
     /// Hashing function.
+    @inlinable
     func hash(into hasher: inout Hasher) {
         hasher.combine(nodes)
         hasher.combine(instances)
     }
 
     /// Calculate properties for the combined node that exists in the given arrangement.
+    @inlinable
     func properties(arrangement: Arrangement) -> [VariableName: SignalLiteral] {
         let excludeDictionary = Dictionary(
             uniqueKeysWithValues: arrangement.reverseExternalMappings.map { ($0.key, Set($0.value.keys)) }
@@ -166,6 +170,7 @@ final class CombinedNode: Hashable, Codable, Sendable, Equatable, CustomStringCo
     }
 
     /// Derive the scoped properties for the combined node.
+    @inlinable
     func properties(excluding: [MachineInstanceName: Set<VariableName>] = [:]) -> [VariableName:
         SignalLiteral]
     {
