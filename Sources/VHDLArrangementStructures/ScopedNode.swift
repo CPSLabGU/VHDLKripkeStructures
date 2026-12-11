@@ -3,30 +3,34 @@ import VHDLMachines
 import VHDLParsing
 
 /// A node scoped to an instance.
+@usableFromInline
 final class ScopedNode: Hashable, Equatable, Codable, Sendable, Comparable {
     /// The name of the instance the node belongs too.
-    let instance: MachineInstance
+    @usableFromInline let instance: MachineInstance
 
     /// The node itself.
-    let node: Node
+    @usableFromInline let node: Node
 
     /// The name of the instance.
-    var instanceName: MachineInstanceName {
+    @inlinable var instanceName: MachineInstanceName {
         self.instance.name
     }
 
     /// Property init.
+    @inlinable
     init(instance: MachineInstance, node: Node) {
         self.instance = instance
         self.node = node
     }
 
     /// Equality conformance.
+    @inlinable
     static func == (lhs: ScopedNode, rhs: ScopedNode) -> Bool {
         lhs.instance == rhs.instance && lhs.node == rhs.node
     }
 
     /// Comparable conformance.
+    @inlinable
     static func < (lhs: ScopedNode, rhs: ScopedNode) -> Bool {
         guard lhs.instanceName == rhs.instanceName else {
             return lhs.instanceName < rhs.instanceName
@@ -38,6 +42,7 @@ final class ScopedNode: Hashable, Equatable, Codable, Sendable, Comparable {
     }
 
     /// Hashing function.
+    @inlinable
     func hash(into hasher: inout Hasher) {
         hasher.combine(instance)
         hasher.combine(node)

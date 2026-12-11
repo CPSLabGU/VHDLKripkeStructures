@@ -57,7 +57,7 @@ extension Array where Element: Collection {
     /// The cartesian product of the array of collections.
     ///
     /// For example, `[[1, 2], [3, 4]].cartesianProduct` will produce `[[1, 3], [1, 4], [2, 3], [2, 4]]`.
-    var cartesianProduct: [[Element.Element]] {
+    @inlinable var cartesianProduct: [[Element.Element]] {
         self.reduce(into: [[]]) { matrix, array in
             matrix = matrix.flatMap { row in
                 array.map { element in
@@ -71,6 +71,7 @@ extension Array where Element: Collection {
 /// Add concurrent map.
 extension Collection where Self: Sendable, Element: Sendable, Index == Int {
     /// Performs a concurrent map operation on the array.
+    @inlinable
     func concurrentMap<Output: Sendable>(
         _ transform: @escaping @Sendable (Element) async -> Output
     ) async -> [Output] {
@@ -102,6 +103,7 @@ extension Collection where Self: Sendable, Element: Sendable, Index == Int {
     }
 
     /// A filter that executes concurrently on the array elements.
+    @inlinable
     func concurrentFilter(_ isIncluded: @escaping @Sendable (Element) async -> Bool) async -> [Element] {
         guard !isEmpty else {
             return []

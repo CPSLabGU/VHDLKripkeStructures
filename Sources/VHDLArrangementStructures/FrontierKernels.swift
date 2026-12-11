@@ -1,15 +1,32 @@
 /// Mutable hash-table state used by CPU deduplication.
+@usableFromInline
 struct FrontierVisitedTable {
     /// The visited node id for each hash slot.
-    let ids: UnsafeMutablePointer<UInt32>
+    @usableFromInline let ids: UnsafeMutablePointer<UInt32>
     /// The packed key for each hash slot.
-    let keys: UnsafeMutablePointer<UInt64>
+    @usableFromInline let keys: UnsafeMutablePointer<UInt64>
     /// The mask used to wrap hash probes.
-    let mask: UInt32
+    @usableFromInline let mask: UInt32
     /// Packed keys indexed by their assigned node id.
-    let nodeKeys: UnsafeMutablePointer<UInt64>
+    @usableFromInline let nodeKeys: UnsafeMutablePointer<UInt64>
     /// The next node id to assign.
-    var nodeCount: UInt32
+    @usableFromInline var nodeCount: UInt32
+
+    /// Initialize a new visited table with the given capacity.
+    @inlinable
+    init(
+        ids: UnsafeMutablePointer<UInt32>,
+        keys: UnsafeMutablePointer<UInt64>,
+        mask: UInt32,
+        nodeKeys: UnsafeMutablePointer<UInt64>,
+        nodeCount: UInt32
+    ) {
+        self.ids = ids
+        self.keys = keys
+        self.mask = mask
+        self.nodeKeys = nodeKeys
+        self.nodeCount = nodeCount
+    }
 
 }
 
@@ -17,68 +34,70 @@ struct FrontierVisitedTable {
 ///
 /// The CPU and GPU share one visited table, so ``hash(_:)`` and the probing order must match
 /// the Metal source.
+@usableFromInline
 struct FrontierKernels {
     /// Error flag for a component node with no outgoing edges.
-    static let emptyEdges: UInt32 = 1
+    @usableFromInline static let emptyEdges: UInt32 = 1
 
     /// Error flag for a combined node with no valid successor.
-    static let noSuccessors: UInt32 = 2
+    @usableFromInline static let noSuccessors: UInt32 = 2
 
     /// Error flag for conflicting values of an external variable.
-    static let conflictingGlobals: UInt32 = 4
+    @usableFromInline static let conflictingGlobals: UInt32 = 4
 
     /// An unoccupied visited-table slot.
-    static let empty = UInt32.max
+    @usableFromInline static let empty = UInt32.max
 
     /// The number of instances packed into each key.
-    let instanceCount: Int
+    @usableFromInline let instanceCount: Int
 
     /// The number of global variables constraining transitions.
-    let globalCount: Int
+    @usableFromInline let globalCount: Int
 
     /// The scratch stride reserved for each instance's successors.
-    let maxEdges: Int
+    @usableFromInline let maxEdges: Int
 
     /// The bit position of each instance's local node index.
-    let shifts: UnsafePointer<UInt32>
+    @usableFromInline let shifts: UnsafePointer<UInt32>
 
     /// The bit mask of each instance's local node index.
-    let masks: UnsafePointer<UInt64>
+    @usableFromInline let masks: UnsafePointer<UInt64>
 
     /// The first table row of each instance's nodes.
-    let nodeBase: UnsafePointer<UInt32>
+    @usableFromInline let nodeBase: UnsafePointer<UInt32>
 
     /// The first transition of each node.
-    let edgeStarts: UnsafePointer<UInt32>
+    @usableFromInline let edgeStarts: UnsafePointer<UInt32>
 
     /// The transition count of each node.
-    let edgeCounts: UnsafePointer<UInt32>
+    @usableFromInline let edgeCounts: UnsafePointer<UInt32>
 
     /// The local target index of each transition.
-    let edgeTargets: UnsafePointer<UInt32>
+    @usableFromInline let edgeTargets: UnsafePointer<UInt32>
 
     /// Whether each transition satisfies its static constraints.
-    let edgeStatic: UnsafePointer<UInt8>
+    @usableFromInline let edgeStatic: UnsafePointer<UInt8>
 
     /// The first global constraint of each transition.
-    let constraintStarts: UnsafePointer<UInt32>
+    @usableFromInline let constraintStarts: UnsafePointer<UInt32>
 
     /// The global constraint count of each transition.
-    let constraintCounts: UnsafePointer<UInt32>
+    @usableFromInline let constraintCounts: UnsafePointer<UInt32>
 
     /// The constrained global of each constraint.
-    let constraintGlobals: UnsafePointer<Int32>
+    @usableFromInline let constraintGlobals: UnsafePointer<Int32>
 
     /// The required value of each constraint.
-    let constraintValues: UnsafePointer<Int32>
+    @usableFromInline let constraintValues: UnsafePointer<Int32>
 
     /// How each node contributes to each global.
-    let contributionKinds: UnsafePointer<UInt8>
+    @usableFromInline let contributionKinds: UnsafePointer<UInt8>
 
     /// The value each node contributes to each global.
-    let contributionValues: UnsafePointer<Int32>
+    @usableFromInline let contributionValues: UnsafePointer<Int32>
 
     /// The visited-table hash, identical to the shader's `hashKey`.
+    @inlinable
     static func hash(_ value: UInt64) -> UInt32 {
         var key = value
         key ^= key >> 33
@@ -92,6 +111,7 @@ struct FrontierKernels {
     /// Insert candidates into the visited table, writing each candidate's node id to `destinations`.
     ///
     /// The caller must ensure `nodeKeys` and the table have room for every candidate.
+    @inlinable
     static func deduplicate(
         candidates: UnsafePointer<UInt64>,
         count: Int,
@@ -163,6 +183,7 @@ struct FrontierKernels {
     /// Write the candidate keys of `sources`, mirroring the `generateCandidates` shader's order.
     ///
     /// - Returns: The number of candidates written.
+    @inlinable
     func generate(
         sources: Range<Int>,
         totals: UnsafePointer<UInt32>,

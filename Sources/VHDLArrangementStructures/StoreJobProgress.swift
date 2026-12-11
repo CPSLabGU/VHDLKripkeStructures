@@ -1,6 +1,7 @@
 import Foundation
 
 /// Throttles traversal progress output and tracks short-term queue deltas.
+@usableFromInline
 struct StoreJobProgress {
     /// Most recent processed count, including updates suppressed by throttling.
     private(set) var processedCount = 0
@@ -14,6 +15,10 @@ struct StoreJobProgress {
     private var deltaTotal = 0
     /// Number of sampled changes.
     private var deltaCount = 0
+
+    /// Create a new progress tracker.
+    @inlinable
+    init() {}
 
     /// Print pending, in-flight, and processed counts at most ten times per second.
     mutating func report(pending: Int, inFlight: Int, processed: Int, force: Bool = false) {
@@ -35,6 +40,7 @@ struct StoreJobProgress {
     }
 
     /// Finish the progress line before subsequent output.
+    @inlinable
     func finish() {
         FileHandle.standardOutput.write(Data("\n".utf8))
     }

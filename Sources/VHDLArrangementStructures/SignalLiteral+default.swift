@@ -3,7 +3,7 @@ import VHDLParsing
 /// Add helpers for signal types.
 extension SignalType {
     /// The default literal value for the signal type.
-    var `default`: SignalLiteral {
+    @inlinable var `default`: SignalLiteral {
         switch self {
         case .bit, .stdLogic, .stdULogic:
             return .bit(value: .low)
@@ -47,7 +47,7 @@ extension SignalType {
 /// Add helpers for types.
 extension Type {
     /// The signal type for the type if it is a signal.
-    var signal: SignalType {
+    @inlinable var signal: SignalType {
         switch self {
         case .signal(let type):
             return type
@@ -60,7 +60,7 @@ extension Type {
 /// Add helpers for expressions.
 extension Expression {
     /// Forcefully get the literal value for the expression.
-    var literal: SignalLiteral {
+    @inlinable var literal: SignalLiteral {
         switch self {
         case .literal(let value):
             return value

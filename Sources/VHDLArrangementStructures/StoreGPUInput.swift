@@ -37,19 +37,21 @@ private struct StoreGPUEncodingContext {
 }
 
 /// A bounded set of complete GPU adjacency lists expressed as packed keys.
+@usableFromInline
 struct StoreGPUBatch: Sendable {
     /// Source keys in adjacency-list order.
-    let sources: [UInt64]
+    @usableFromInline let sources: [UInt64]
     /// Number of targets per source.
-    let counts: [UInt32]
+    @usableFromInline let counts: [UInt32]
     /// Target keys grouped by source.
-    let targets: [UInt64]
+    @usableFromInline let targets: [UInt64]
     /// Discovered but not yet expanded combined nodes after this batch.
-    let pendingCount: Int
+    @usableFromInline let pendingCount: Int
     /// Combined nodes expanded through this batch.
-    let processedCount: Int
+    @usableFromInline let processedCount: Int
 
     /// Create a batch with optional traversal counters for test fixtures and legacy adapters.
+    @inlinable
     init(
         sources: [UInt64],
         counts: [UInt32],
@@ -66,45 +68,46 @@ struct StoreGPUBatch: Sendable {
 }
 
 /// Compact GPU input built from store pages without retaining component node payloads.
+@usableFromInline
 struct StoreGPUInput: Sendable {
     /// Component instances in packed-key order.
-    let instances: [LLFSMInstance]
+    @usableFromInline let instances: [LLFSMInstance]
     /// Component UUIDs indexed by their packed local index.
-    var nodeIDs: [[UUID]] = []
+    @usableFromInline var nodeIDs: [[UUID]] = []
     /// Packed local indices keyed by component UUID.
-    var indices: [[UUID: UInt32]] = []
+    @usableFromInline var indices: [[UUID: UInt32]] = []
     /// Bit positions of local node indices.
-    var shifts: [UInt32] = []
+    @usableFromInline var shifts: [UInt32] = []
     /// Bit masks of local node indices.
-    var masks: [UInt64] = []
+    @usableFromInline var masks: [UInt64] = []
     /// Base node offset for each instance.
-    var nodeBase: [UInt32] = []
+    @usableFromInline var nodeBase: [UInt32] = []
     /// Starting transition offset per node.
-    var edgeStarts: [UInt32] = []
+    @usableFromInline var edgeStarts: [UInt32] = []
     /// Outgoing transition count per node.
-    var edgeCounts: [UInt32] = []
+    @usableFromInline var edgeCounts: [UInt32] = []
     /// Packed local target index per transition.
-    var edgeTargets: [UInt32] = []
+    @usableFromInline var edgeTargets: [UInt32] = []
     /// Whether each transition satisfies local static constraints.
-    var edgeStatic: [UInt8] = []
+    @usableFromInline var edgeStatic: [UInt8] = []
     /// Starting global constraint offset per transition.
-    var constraintStarts: [UInt32] = []
+    @usableFromInline var constraintStarts: [UInt32] = []
     /// Global constraint count per transition.
-    var constraintCounts: [UInt32] = []
+    @usableFromInline var constraintCounts: [UInt32] = []
     /// Global index per constraint.
-    var constraintGlobals: [Int32] = []
+    @usableFromInline var constraintGlobals: [Int32] = []
     /// Value index per constraint.
-    var constraintValues: [Int32] = []
+    @usableFromInline var constraintValues: [Int32] = []
     /// Global contribution kind per node and global variable.
-    var contributionKinds: [UInt8] = []
+    @usableFromInline var contributionKinds: [UInt8] = []
     /// Global contribution value per node and global variable.
-    var contributionValues: [Int32] = []
+    @usableFromInline var contributionValues: [Int32] = []
     /// Source transition cost for nodes of the leading instance.
-    var leadCosts: [Cost?] = []
+    @usableFromInline var leadCosts: [Cost?] = []
     /// Maximum outgoing degree of a component node.
-    var maxEdges = 1
+    @usableFromInline var maxEdges = 1
     /// Number of global variables used by the shader.
-    var globalCount = 0
+    @usableFromInline var globalCount = 0
 
     /// Prepare shader tables from stable component stores; return nil for unsupported key geometry.
     static func prepare(
@@ -326,6 +329,7 @@ struct StoreGPUInput: Sendable {
     }
 
     /// Release staging arrays after copying them into Metal buffers, retaining only decoding metadata.
+    @inlinable
     mutating func releaseShaderTables() {
         self.nodeBase.removeAll()
         self.edgeStarts.removeAll()
@@ -341,6 +345,7 @@ struct StoreGPUInput: Sendable {
     }
 
     /// Pack a tuple of component UUIDs into a combined key.
+    @inlinable
     func key(ids: [UUID]) -> UInt64? {
         guard ids.count == self.instances.count else { return nil }
         var key: UInt64 = 0
@@ -352,6 +357,7 @@ struct StoreGPUInput: Sendable {
     }
 
     /// Recover component UUIDs from a combined packed key.
+    @inlinable
     func ids(key: UInt64) throws -> [UUID] {
         try self.instances.indices.map { index in
             let local = Int((key >> UInt64(self.shifts[index])) & self.masks[index])

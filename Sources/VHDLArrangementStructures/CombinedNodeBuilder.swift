@@ -114,6 +114,7 @@ struct CombinedNodeBuilder: Sendable {
     }
 
     /// Combine parts given in instance order into the equivalent arrangement node.
+    @inlinable
     func build(_ parts: [Part], names: inout NameCache) throws -> Node {
         guard parts.count == self.instances.count, let type = parts.first?.type,
             parts.allSatisfy({ $0.type == type })

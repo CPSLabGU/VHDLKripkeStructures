@@ -17,41 +17,43 @@ import VHDLParsing
 /// `Edge` objects on the CPU.
 final class GPUFrontierExpander {
     /// A bounded set of complete source lists expressed as packed keys.
-    typealias StoreBatch = StoreGPUBatch
+    @usableFromInline typealias StoreBatch = StoreGPUBatch
 
     /// The raw graph produced by the exploration, indexed by combined node id.
+    @usableFromInline
     struct Exploration: Sendable {
 
         /// The packed key of every combined node.
-        var keys: [UInt64] = []
+        @usableFromInline var keys: [UInt64] = []
 
         /// The number of outgoing edges of every combined node.
-        var edgeCounts: [UInt32] = []
+        @usableFromInline var edgeCounts: [UInt32] = []
 
         /// The target ids of all edges, grouped by source node in id order.
-        var edgeTargets: [UInt32] = []
+        @usableFromInline var edgeTargets: [UInt32] = []
 
     }
 
     /// Counters describing the most recent exploration's GPU usage.
+    @usableFromInline
     struct Statistics: CustomStringConvertible {
         /// Outer exploration steps, each counting successors for one chunk of discovered nodes.
-        var steps = 0
+        @usableFromInline var steps = 0
         /// Steps that expanded fewer than 1,024 nodes.
-        var smallSteps = 0
+        @usableFromInline var smallSteps = 0
         /// Steps whose successors were counted on the CPU.
-        var cpuSteps = 0
+        @usableFromInline var cpuSteps = 0
         /// Nodes expanded across all steps.
-        var expandedNodes = 0
+        @usableFromInline var expandedNodes = 0
         /// The largest chunk expanded in one step.
-        var largestStep = 0
+        @usableFromInline var largestStep = 0
         /// Command buffers committed, including deduplication passes and rehashes.
-        var submissions = 0
+        @usableFromInline var submissions = 0
         /// Time spent blocked in `waitUntilCompleted`.
-        var gpuWait = Duration.zero
+        @usableFromInline var gpuWait = Duration.zero
 
         /// A one-line summary for benchmark logs.
-        var description: String {
+        @inlinable var description: String {
             let average = self.steps == 0 ? 0 : Double(self.expandedNodes) / Double(self.steps)
             let perSubmission =
                 self.submissions == 0 ? Duration.zero : self.gpuWait / self.submissions
@@ -341,19 +343,19 @@ final class GPUFrontierExpander {
         """
 
     /// The instances in combined-node order.
-    let instances: [MachineInstance]
+    @usableFromInline let instances: [MachineInstance]
 
     /// The nodes of each instance, indexed by the instance-local node id.
-    let instanceNodes: [[Node]]
+    @usableFromInline let instanceNodes: [[Node]]
 
     /// The bit position of each instance's node id within a packed key.
-    let shifts: [UInt32]
+    @usableFromInline let shifts: [UInt32]
 
     /// The bit mask of each instance's node id.
-    let masks: [UInt64]
+    @usableFromInline let masks: [UInt64]
 
     /// The cost of the first edge leaving each node of the first instance.
-    let leadCosts: [Cost?]
+    @usableFromInline let leadCosts: [Cost?]
 
     // swiftlint:disable missing_docs
 
@@ -657,6 +659,7 @@ final class GPUFrontierExpander {
     // swiftlint:enable cyclomatic_complexity
 
     /// The packed key of a combined node, or `nil` if it contains nodes unknown to the expander.
+    @inlinable
     func key(for node: CombinedNode) -> UInt64? {
         guard node.instances == self.instances else {
             return nil

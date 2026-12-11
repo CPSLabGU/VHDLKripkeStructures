@@ -238,6 +238,7 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
 /// Ordered parallel transformation of contiguous chunks.
 extension Array where Element: Sendable {
     /// Transform contiguous chunks on all cores, preserving input order and propagating the first error.
+    @inlinable
     func orderedChunkMap<Result: Sendable>(
         minimumChunk: Int = 64,
         _ transform: @escaping @Sendable (ArraySlice<Element>) throws -> [Result]

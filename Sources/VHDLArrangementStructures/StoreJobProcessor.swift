@@ -5,13 +5,22 @@ import VHDLMachines
 import VHDLParsing
 
 /// A store-backed traversal independent of the legacy graph-valued job processor.
+@usableFromInline
 actor StoreJobProcessor<Store: KripkeStructureStore> {
     /// A pending combined state, retaining only component and output identifiers.
+    @usableFromInline
     struct PendingJob: Sendable {
         /// The output node to expand.
-        let outputID: UUID
+        @usableFromInline let outputID: UUID
         /// Component IDs in instance order.
-        let componentIDs: [UUID]
+        @usableFromInline let componentIDs: [UUID]
+
+        /// Create a pending job with the given output and component IDs.
+        @inlinable
+        init(outputID: UUID, componentIDs: [UUID]) {
+            self.outputID = outputID
+            self.componentIDs = componentIDs
+        }
     }
 
     /// A successor paired with its component identifiers.
@@ -57,19 +66,20 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
     }
 
     /// The arrangement being composed.
-    let arrangement: Arrangement
+    @usableFromInline let arrangement: Arrangement
     /// Immutable component graph stores.
-    let components: [LLFSMInstance: any KripkeStructureStore]
+    @usableFromInline let components: [LLFSMInstance: any KripkeStructureStore]
     /// The mutated output graph.
-    let output: Store
+    @usableFromInline let output: Store
     /// Instances in the same order used by CombinedNode.
-    let instances: [LLFSMInstance]
+    @usableFromInline let instances: [LLFSMInstance]
     /// Whether a traversal is active.
     private var running = false
     /// Progress state for the current traversal.
-    var progress = StoreJobProgress()
+    @usableFromInline var progress = StoreJobProgress()
 
     /// Create a store-only processor without querying or mutating any graph.
+    @inlinable
     init(arrangement: Arrangement, components: [LLFSMInstance: any KripkeStructureStore], output: Store) {
         self.arrangement = arrangement
         self.components = components

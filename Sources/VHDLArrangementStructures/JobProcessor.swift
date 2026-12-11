@@ -11,15 +11,16 @@ actor JobProcessor<Store: KripkeStructureStore> {
     /// The graph changes produced by expanding a job.
     private struct JobExpansion: Sendable {
         /// The node from which the edges originate.
-        let sourceNode: Node
+        @usableFromInline let sourceNode: Node
 
         /// The jobs reached by the edges.
-        let jobs: [Job]
+        @usableFromInline let jobs: [Job]
 
         /// The outgoing edges of the source node.
-        let edges: [Edge]
+        @usableFromInline let edges: [Edge]
 
         /// Property initialiser.
+        @inlinable
         init(sourceNode: Node, jobs: [Job], edges: [Edge]) {
             self.sourceNode = sourceNode
             self.jobs = jobs
@@ -29,6 +30,7 @@ actor JobProcessor<Store: KripkeStructureStore> {
         // swiftlint:disable function_body_length
 
         /// Compute the outgoing edges and successor jobs without modifying the graph.
+        @inlinable
         init(
             job: Job,
             arrangement: Arrangement,
@@ -89,15 +91,15 @@ actor JobProcessor<Store: KripkeStructureStore> {
     }
 
     /// The graph store used to accumulate generated nodes and transitions.
-    let store: Store
+    @usableFromInline let store: Store
 
     // swiftlint:enable function_body_length
 
     /// An array of jobs to process.
-    var jobs: [Job] = []
+    @usableFromInline var jobs: [Job] = []
 
     /// Whether the job processor is currently running.
-    var isRunning: Bool = false {
+    @usableFromInline var isRunning: Bool = false {
         willSet {
             if newValue && isRunning {
                 fatalError("You cannot start simultaneous job processing within the same instance.")
@@ -106,6 +108,7 @@ actor JobProcessor<Store: KripkeStructureStore> {
     }
 
     /// Initialize a job processor with its graph store.
+    @inlinable
     init(store: Store) {
         self.store = store
     }
@@ -304,6 +307,7 @@ actor JobProcessor<Store: KripkeStructureStore> {
 extension Edge {
 
     /// Check whether the edge is valid from the previous state.
+    @inlinable
     func hasSameGlobals(
         instance: MachineInstance,
         previousState: [MachineVariableName: SignalLiteral],
