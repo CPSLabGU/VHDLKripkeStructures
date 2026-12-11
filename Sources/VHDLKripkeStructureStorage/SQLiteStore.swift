@@ -202,6 +202,53 @@ public actor SQLiteStore: KripkeStructureStore {
         }
     }
 
+    func importNodes(_ records: [KripkeStructureNodeRecord]) throws {
+        guard !records.isEmpty else { return }
+        let database = try self.database
+        try database.transaction {
+            for record in records {
+                let prepared = try SQLitePreparedNode(node: record.node, encoder: self.encoder)
+                guard try self.lookup(record.node, hash: prepared.hash, database: database) == nil,
+                    try !self.contains(record.id, database: database)
+                else {
+                    throw StorageError.invalidInput(message: "Node or UUID already exists in storage.")
+                }
+                try self.insert(prepared, id: record.id, database: database)
+            }
+        }
+    }
+
+    func importInitials(_ ids: [UUID]) throws {
+        guard !ids.isEmpty else { return }
+        let database = try self.database
+        try database.transaction {
+            for id in ids {
+                guard try !self.isInitial(node: id) else {
+                    throw StorageError.corruptedStore(message: "Duplicate initial-node record.")
+                }
+                try database.execute("UPDATE nodes SET initial = 1 WHERE id = ?", [.text(id.uuidString)])
+            }
+        }
+    }
+
+    func importEdges(_ records: [KripkeStructureEdgeRecord]) throws {
+        guard !records.isEmpty else { return }
+        let database = try self.database
+        try database.transaction {
+            var costs: [Cost: Data] = [:]
+            for record in records {
+                let cost = try costs[record.cost] ?? self.encoder.encode(record.cost)
+                costs[record.cost] = cost
+                try self.insertEdge(
+                    source: record.sourceID.uuidString,
+                    target: record.targetID,
+                    cost: cost,
+                    database: database
+                )
+            }
+        }
+    }
+
     /// Atomically intern nodes, preserving input order and repeated values.
     public func addNodes(nodes: [Node]) throws -> [UUID] {
         let database = try self.database

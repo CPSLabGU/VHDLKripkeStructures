@@ -59,7 +59,7 @@ private struct JSONLinesReader {
 
 /// Incrementally imports the versioned graph JSON Lines format into any store backend.
 enum KripkeStructureStoreJSONLinesImporter {
-    private static let edgeBatchSize = 1024
+    private static let batchSize = 1024
 
     /// Read graph records and write them to an empty store as they are decoded.
     static func load<Store: KripkeStructureStore>(
@@ -103,41 +103,70 @@ enum KripkeStructureStoreJSONLinesImporter {
             var phase = 0
             var pendingSourceFileID: UUID?
             var pendingEdges: [PendingJSONLineEdge] = []
+            var pendingNodes: [KripkeStructureNodeRecord] = []
+            var pendingInitials: [UUID] = []
+            var pendingSQLiteEdges: [KripkeStructureEdgeRecord] = []
+            let sqlite = store as? SQLiteStore
 
             while let line = try reader.nextLine() {
-                let recordType = try decoder.decode(JSONLinesRecordType.self, from: line).type
-                switch recordType {
-                case "node":
+                let record = try decoder.decode(JSONLinesRecord.self, from: line)
+                switch record {
+                case .node(let record):
                     guard phase == 0 else {
                         throw StorageError.corruptedStore(message: "Node records must precede other records.")
                     }
-                    let record = try decoder.decode(KripkeStructureNodeRecord.self, from: line)
-                    guard record.type == recordType else {
-                        throw StorageError.corruptedStore(message: "Invalid node record type.")
+                    if let sqlite {
+                        pendingNodes.append(record)
+                        if pendingNodes.count >= Self.batchSize {
+                            try await sqlite.importNodes(pendingNodes)
+                            pendingNodes.removeAll(keepingCapacity: true)
+                        }
+                    } else {
+                        try await store.addNode(node: record.node, withID: record.id)
                     }
-                    try await store.addNode(node: record.node, withID: record.id)
                     nodeCount += 1
-                case "initial":
+                case .initial(let record):
                     guard phase <= 1 else {
                         throw StorageError.corruptedStore(
                             message: "Initial records must precede edge records."
                         )
                     }
+                    if let sqlite, !pendingNodes.isEmpty {
+                        try await sqlite.importNodes(pendingNodes)
+                        pendingNodes.removeAll(keepingCapacity: true)
+                    }
                     phase = 1
-                    let record = try decoder.decode(KripkeStructureInitialRecord.self, from: line)
-                    guard record.type == recordType else {
-                        throw StorageError.corruptedStore(message: "Invalid initial-node record.")
+                    if let sqlite {
+                        pendingInitials.append(record.nodeID)
+                        if pendingInitials.count >= Self.batchSize {
+                            try await sqlite.importInitials(pendingInitials)
+                            pendingInitials.removeAll(keepingCapacity: true)
+                        }
+                    } else {
+                        guard !(try await store.isInitial(node: record.nodeID)) else {
+                            throw StorageError.corruptedStore(message: "Duplicate initial-node record.")
+                        }
+                        try await store.makeInitial(node: record.nodeID)
                     }
-                    guard !(try await store.isInitial(node: record.nodeID)) else {
-                        throw StorageError.corruptedStore(message: "Duplicate initial-node record.")
-                    }
-                    try await store.makeInitial(node: record.nodeID)
                     initialNodeCount += 1
-                case "edge":
+                case .edge(let record):
+                    if let sqlite, !pendingNodes.isEmpty {
+                        try await sqlite.importNodes(pendingNodes)
+                        pendingNodes.removeAll(keepingCapacity: true)
+                    }
+                    if let sqlite, !pendingInitials.isEmpty {
+                        try await sqlite.importInitials(pendingInitials)
+                        pendingInitials.removeAll(keepingCapacity: true)
+                    }
                     phase = 2
-                    let record = try decoder.decode(KripkeStructureEdgeRecord.self, from: line)
-                    guard record.type == recordType else {
-                        throw StorageError.corruptedStore(message: "Invalid edge record type.")
+                    edgeCount += 1
+                    if let sqlite {
+                        pendingSQLiteEdges.append(record)
+                        if pendingSQLiteEdges.count >= Self.batchSize {
+                            try await sqlite.importEdges(pendingSQLiteEdges)
+                            pendingSQLiteEdges.removeAll(keepingCapacity: true)
+                        }
+                        continue
                     }
                     if let pendingSourceFileID, pendingSourceFileID != record.sourceID {
                         try await Self.flushEdges(
@@ -149,8 +178,7 @@ enum KripkeStructureStoreJSONLinesImporter {
                     }
                     pendingSourceFileID = record.sourceID
                     pendingEdges.append(PendingJSONLineEdge(targetID: record.targetID, cost: record.cost))
-                    edgeCount += 1
-                    if pendingEdges.count >= Self.edgeBatchSize {
+                    if pendingEdges.count >= Self.batchSize {
                         try await Self.flushEdges(
                             pendingEdges,
                             sourceID: pendingSourceFileID,
@@ -158,14 +186,21 @@ enum KripkeStructureStoreJSONLinesImporter {
                         )
                         pendingEdges.removeAll(keepingCapacity: true)
                     }
-                case "end":
+                case .end(let footer):
+                    if let sqlite, !pendingNodes.isEmpty {
+                        try await sqlite.importNodes(pendingNodes)
+                        pendingNodes.removeAll(keepingCapacity: true)
+                    }
+                    if let sqlite {
+                        try await sqlite.importInitials(pendingInitials)
+                        try await sqlite.importEdges(pendingSQLiteEdges)
+                    }
                     try await Self.flushEdges(
                         pendingEdges,
                         sourceID: pendingSourceFileID,
                         into: store
                     )
-                    let footer = try decoder.decode(KripkeStructureFooter.self, from: line)
-                    guard footer.type == recordType, footer.nodeCount == nodeCount,
+                    guard footer.nodeCount == nodeCount,
                         footer.initialNodeCount == initialNodeCount,
                         footer.edgeCount == edgeCount
                     else {
@@ -179,10 +214,6 @@ enum KripkeStructureStoreJSONLinesImporter {
                         )
                     }
                     return
-                default:
-                    throw StorageError.corruptedStore(
-                        message: "Unknown JSON Lines record type: \(recordType)."
-                    )
                 }
             }
             throw StorageError.corruptedStore(message: "JSON Lines file is missing its footer.")
@@ -217,8 +248,25 @@ enum KripkeStructureStoreJSONLinesImporter {
     }
 }
 
-/// The discriminator used to select a JSON Lines record type.
-private struct JSONLinesRecordType: Decodable {
-    /// The record's type tag.
-    let type: String
+private enum JSONLinesRecord: Decodable {
+    case node(KripkeStructureNodeRecord)
+    case initial(KripkeStructureInitialRecord)
+    case edge(KripkeStructureEdgeRecord)
+    case end(KripkeStructureFooter)
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let type = try container.decode(String.self, forKey: .type)
+        switch type {
+        case "node": self = .node(try KripkeStructureNodeRecord(from: decoder))
+        case "initial": self = .initial(try KripkeStructureInitialRecord(from: decoder))
+        case "edge": self = .edge(try KripkeStructureEdgeRecord(from: decoder))
+        case "end": self = .end(try KripkeStructureFooter(from: decoder))
+        default: throw StorageError.corruptedStore(message: "Unknown JSON Lines record type: \(type).")
+        }
+    }
 }
