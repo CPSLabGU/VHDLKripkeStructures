@@ -342,10 +342,9 @@ extension KripkeStructureStore {
         try handle.close()
 
         if fileManager.fileExists(atPath: fileURL.path) {
-            _ = try fileManager.replaceItemAt(fileURL, withItemAt: temporaryURL)
-        } else {
-            try fileManager.moveItem(at: temporaryURL, to: fileURL)
+            try fileManager.removeItem(at: fileURL)
         }
+        try fileManager.moveItem(at: temporaryURL, to: fileURL)
     }
     // swiftlint:enable function_body_length cyclomatic_complexity
 
