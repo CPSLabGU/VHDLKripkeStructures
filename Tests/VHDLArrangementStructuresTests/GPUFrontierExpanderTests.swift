@@ -1,4 +1,5 @@
 #if canImport(Metal)
+import Foundation
 import Testing
 @testable import VHDLArrangementStructures
 import VHDLKripkeStructures
@@ -9,6 +10,69 @@ import VHDLParsing
 /// Test suite for `GPUFrontierExpander`.
 @Suite
 struct GPUFrontierExpanderTests {
+
+    /// CPU, GPU, and mixed frontier expansion share one visited table and produce the same graph.
+    @Test("Small frontiers expand on the CPU with GPU parity.", arguments: [0, 2, Int.max])
+    @MainActor
+    func testCPUFrontierParity(cpuFrontierLimit: Int) async throws {
+        let arrangement = Arrangement.pingPongQuickTimerArrangement
+        let pingPong = InMemoryStore()
+        let quickTimer = InMemoryStore()
+        try await pingPong.load(structure: .pingPong)
+        try await quickTimer.load(structure: .quickTimer)
+        let components: [LLFSMInstance: any KripkeStructureStore] = [
+            .pingPong(): pingPong, .quickTimer(): quickTimer,
+        ]
+        let input = try #require(
+            try await StoreGPUInput.prepare(arrangement: arrangement, components: components)
+        )
+        let expander = try #require(GPUFrontierExpander(storeInput: input))
+        var factors: [[UUID]] = []
+        for instance in input.instances {
+            let store = try #require(components[instance])
+            let mapping = try #require(arrangement.reverseExternalMappings[instance.name])
+            let nodes = try await store.initialNodes(after: nil, limit: .max).items
+                .filter { node in
+                    node.properties.allSatisfy { property in
+                        guard let name = mapping[property.key], arrangement.globalVariables.contains(name)
+                        else {
+                            return true
+                        }
+                        return arrangement.startState[name] == property.value
+                    }
+                }
+            factors.append(try await store.ids(nodes: nodes).map { try #require($0) })
+        }
+        var keys: [UInt64] = []
+        for ids in factors.lazyCartesianProduct { keys.append(try #require(input.key(ids: ids))) }
+        let output = InMemoryStore()
+        let sink = StoreGPUOutput(
+            arrangement: arrangement,
+            components: components,
+            input: input,
+            output: output
+        )
+        try await expander.exploreStreaming(
+            initialKeys: keys,
+            isolation: MainActor.shared,
+            cpuFrontierLimit: cpuFrontierLimit
+        ) { batch in
+            try await sink.write(batch)
+        }
+        let statistics = expander.statistics
+        if cpuFrontierLimit == 0 { #expect(statistics.cpuSteps == 0) }
+        if cpuFrontierLimit == .max { #expect(statistics.cpuSteps == statistics.steps) }
+        let expected = KripkeStructure.combinedStructure
+        let initialIDs = try await output.ids(nodes: Array(expected.initialStates))
+        #expect(initialIDs.allSatisfy { $0 != nil })
+        try await output.makeInitial(nodes: initialIDs.compactMap { $0 })
+        let actual = try await KripkeStructure(store: output, pageSize: 1)
+        #expect(Set(actual.nodes) == Set(expected.nodes))
+        #expect(actual.nodes.count == expected.nodes.count)
+        for node in expected.nodes {
+            #expect(Set(actual.edges[node] ?? []) == Set(expected.edges[node] ?? []))
+        }
+    }
 
     /// GPU output is retained until completion or a deliberately constrained cache must spill.
     @Test("GPU output dumps at completion or under cache pressure.", arguments: [1 << 20, 8])

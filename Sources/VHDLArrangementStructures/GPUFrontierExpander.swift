@@ -36,6 +36,8 @@ final class GPUFrontierExpander {
         var steps = 0
         /// Steps that expanded fewer than 1,024 nodes.
         var smallSteps = 0
+        /// Steps whose successors were counted on the CPU.
+        var cpuSteps = 0
         /// Nodes expanded across all steps.
         var expandedNodes = 0
         /// The largest chunk expanded in one step.
@@ -50,7 +52,8 @@ final class GPUFrontierExpander {
             let average = self.steps == 0 ? 0 : Double(self.expandedNodes) / Double(self.steps)
             let perSubmission =
                 self.submissions == 0 ? Duration.zero : self.gpuWait / self.submissions
-            return "GPU steps: \(self.steps) (\(self.smallSteps) under 1024 nodes) | "
+            return
+                "GPU steps: \(self.steps) (\(self.smallSteps) under 1024 nodes, \(self.cpuSteps) on CPU) | "
                 + "Average nodes per step: \(average.formatted(.number.precision(.fractionLength(1)))) | "
                 + "Largest step: \(self.largestStep) | Submissions: \(self.submissions) | "
                 + "GPU wait: \(self.gpuWait) (\(perSubmission) per submission)"
@@ -913,6 +916,36 @@ final class GPUFrontierExpander {
         )
     }
 
+    /// A typed view of a shared buffer's contents.
+    private static func pointer<Element>(_ buffer: MTLBuffer, _: Element.Type) -> UnsafeMutablePointer<
+        Element
+    > {
+        buffer.contents()
+            .bindMemory(to: Element.self, capacity: max(1, buffer.length / MemoryLayout<Element>.stride))
+    }
+
+    /// CPU kernels reading the same immutable component tables as the shaders.
+    private func cpuKernels() -> FrontierKernels {
+        FrontierKernels(
+            instanceCount: self.instances.count,
+            globalCount: Int(self.config.y),
+            maxEdges: self.maxEdges,
+            shifts: Self.pointer(self.shiftsBuffer, UInt32.self),
+            masks: Self.pointer(self.masksBuffer, UInt64.self),
+            nodeBase: Self.pointer(self.nodeBaseBuffer, UInt32.self),
+            edgeStarts: Self.pointer(self.nodeEdgeStart, UInt32.self),
+            edgeCounts: Self.pointer(self.nodeEdgeCount, UInt32.self),
+            edgeTargets: Self.pointer(self.edgeTarget, UInt32.self),
+            edgeStatic: Self.pointer(self.edgeStatic, UInt8.self),
+            constraintStarts: Self.pointer(self.edgeConStart, UInt32.self),
+            constraintCounts: Self.pointer(self.edgeConCount, UInt32.self),
+            constraintGlobals: Self.pointer(self.conGlobal, Int32.self),
+            constraintValues: Self.pointer(self.conValue, Int32.self),
+            contributionKinds: Self.pointer(self.contribKind, UInt8.self),
+            contributionValues: Self.pointer(self.contribValue, Int32.self)
+        )
+    }
+
     /// Encode and execute a command buffer, waiting for it to finish.
     private func run(_ encode: (MTLComputeCommandEncoder) -> Void) {
         // Command buffers and encoders are autoreleased; long loops never drain the ambient pool.
@@ -1038,12 +1071,15 @@ final class GPUFrontierExpander {
         initialKeys: [UInt64],
         isolation: isolated (any Actor)? = #isolation,
         outputCacheBudget: Int? = nil,
+        cpuFrontierLimit: Int = 1024,
         progress: (Int, Int) async -> Void = { _, _ in },
         sink: (StoreBatch) async throws -> Void
     ) async throws {
         if let outputCacheBudget, outputCacheBudget < 0 {
             throw StorageError.invalidInput(message: "GPU output cache budget cannot be negative.")
         }
+        let kernels = self.cpuKernels()
+        let cpuCandidateLimit = cpuFrontierLimit > Int.max / 16 ? Int.max : cpuFrontierLimit * 16
         self.statistics = Statistics()
         self.counter.contents().storeBytes(of: 0, as: UInt32.self)
         memset(self.tableId.contents(), 0xFF, self.tableCapacity * 4)
@@ -1204,23 +1240,40 @@ final class GPUFrontierExpander {
                     offsets = self.makeBuffer(length: (chunkCapacity + 1) * 4)
                 }
                 self.errors.contents().storeBytes(of: 0, as: UInt32.self)
-                var chunkParams = SIMD2<UInt32>(UInt32(processed), UInt32(chunk))
-                self.run { encoder in
-                    encoder.setComputePipelineState(self.countPipeline)
-                    encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
-                    encoder.setBytes(&chunkParams, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 1)
-                    let buffers: [MTLBuffer] = [
-                        self.shiftsBuffer, self.masksBuffer, self.nodeBaseBuffer, self.nodeEdgeStart,
-                        self.nodeEdgeCount,
-                        self.edgeTarget, self.edgeStatic, self.edgeConStart, self.edgeConCount,
-                        self.conGlobal,
-                        self.conValue, self.contribKind, self.contribValue, self.nodeKeys, scratch, counts,
-                        totals, self.errors,
-                    ]
-                    for (index, buffer) in buffers.enumerated() {
-                        encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                let onCPU = chunk < cpuFrontierLimit
+                if onCPU {
+                    self.statistics.cpuSteps += 1
+                    let flags = kernels.count(
+                        keys: Self.pointer(self.nodeKeys, UInt64.self) + processed,
+                        count: chunk,
+                        scratch: Self.pointer(scratch, UInt32.self),
+                        counts: Self.pointer(counts, UInt32.self),
+                        totals: Self.pointer(totals, UInt32.self)
+                    )
+                    self.errors.contents().storeBytes(of: flags, as: UInt32.self)
+                } else {
+                    var chunkParams = SIMD2<UInt32>(UInt32(processed), UInt32(chunk))
+                    self.run { encoder in
+                        encoder.setComputePipelineState(self.countPipeline)
+                        encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+                        encoder.setBytes(
+                            &chunkParams,
+                            length: MemoryLayout<SIMD2<UInt32>>.stride,
+                            index: 1
+                        )
+                        let buffers: [MTLBuffer] = [
+                            self.shiftsBuffer, self.masksBuffer, self.nodeBaseBuffer, self.nodeEdgeStart,
+                            self.nodeEdgeCount,
+                            self.edgeTarget, self.edgeStatic, self.edgeConStart, self.edgeConCount,
+                            self.conGlobal,
+                            self.conValue, self.contribKind, self.contribValue, self.nodeKeys, scratch,
+                            counts, totals, self.errors,
+                        ]
+                        for (index, buffer) in buffers.enumerated() {
+                            encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                        }
+                        self.dispatch(encoder, self.countPipeline, chunk)
                     }
-                    self.dispatch(encoder, self.countPipeline, chunk)
                 }
                 guard self.errors.contents().load(as: UInt32.self) == 0 else {
                     throw StorageError.invalidInput(
@@ -1249,21 +1302,44 @@ final class GPUFrontierExpander {
                         try await flush(isolation: isolation)
                     }
                     self.ensureCapacity(additional: cumulative)
-                    var params = SIMD4<UInt32>(UInt32(start), UInt32(end - start), UInt32(cumulative), 0)
-                    self.run { encoder in
-                        encoder.setComputePipelineState(self.generatePipeline)
-                        encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
-                        encoder.setBytes(&params, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 1)
-                        let buffers: [MTLBuffer] = [
-                            self.shiftsBuffer, counts, scratch, offsets, self.candKey, self.candDst,
-                            self.candProbe,
-                        ]
-                        for (index, buffer) in buffers.enumerated() {
-                            encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                    if onCPU, cumulative <= cpuCandidateLimit {
+                        let candidates = Self.pointer(self.candKey, UInt64.self)
+                        _ = kernels.generate(
+                            sources: start..<end,
+                            totals: total,
+                            counts: Self.pointer(counts, UInt32.self),
+                            scratch: Self.pointer(scratch, UInt32.self),
+                            candidates: candidates
+                        )
+                        var nodeCount = self.counter.contents().load(as: UInt32.self)
+                        FrontierKernels.deduplicate(
+                            candidates: candidates,
+                            count: cumulative,
+                            destinations: Self.pointer(self.candDst, UInt32.self),
+                            tableIDs: Self.pointer(self.tableId, UInt32.self),
+                            tableKeys: Self.pointer(self.tableKey, UInt64.self),
+                            mask: UInt32(self.tableCapacity - 1),
+                            nodeKeys: Self.pointer(self.nodeKeys, UInt64.self),
+                            nodeCount: &nodeCount
+                        )
+                        self.counter.contents().storeBytes(of: nodeCount, as: UInt32.self)
+                    } else {
+                        var params = SIMD4<UInt32>(UInt32(start), UInt32(end - start), UInt32(cumulative), 0)
+                        self.run { encoder in
+                            encoder.setComputePipelineState(self.generatePipeline)
+                            encoder.setBytes(&config, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 0)
+                            encoder.setBytes(&params, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 1)
+                            let buffers: [MTLBuffer] = [
+                                self.shiftsBuffer, counts, scratch, offsets, self.candKey, self.candDst,
+                                self.candProbe,
+                            ]
+                            for (index, buffer) in buffers.enumerated() {
+                                encoder.setBuffer(buffer, offset: 0, index: index + 2)
+                            }
+                            self.dispatch(encoder, self.generatePipeline, cumulative)
                         }
-                        self.dispatch(encoder, self.generatePipeline, cumulative)
+                        self.deduplicate(count: cumulative)
                     }
-                    self.deduplicate(count: cumulative)
                     let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: cumulative)
                     explored = processed + end
                     if !reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative) {
