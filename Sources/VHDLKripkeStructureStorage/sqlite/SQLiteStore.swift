@@ -2,6 +2,8 @@ import CSQLite
 import Foundation
 import VHDLKripkeStructures
 
+// swiftlint:disable file_length
+
 /// An edge endpoint already stored or supplied in the current batch's node array.
 @usableFromInline
 package enum SQLiteBatchEndpoint: Sendable {
@@ -500,3 +502,5 @@ extension SQLiteStore {
         try database.transaction { try Self.clear(database) }
     }
 }
+
+// swiftlint:enable file_length
