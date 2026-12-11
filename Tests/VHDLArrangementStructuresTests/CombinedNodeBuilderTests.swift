@@ -76,4 +76,34 @@ struct CombinedNodeBuilderTests {
         let parts = [try builder.part(first, instance: 0), try builder.part(second, instance: 1)]
         #expect(throws: (any Error).self) { try builder.build(parts, names: &names) }
     }
+
+    /// Reject instance lists that cannot produce valid combined state names.
+    @Test("Builder rejects empty and oversized instance lists.")
+    func testInvalidInstanceLists() throws {
+        let arrangement = Arrangement.pingPongArrangement
+        let instance = try #require(arrangement.allInstances.first)
+
+        #expect(throws: (any Error).self) {
+            try CombinedNodeBuilder(arrangement: arrangement, instances: [])
+        }
+        #expect(throws: (any Error).self) {
+            try CombinedNodeBuilder(
+                arrangement: arrangement,
+                instances: Array(repeating: instance, count: 128)
+            )
+        }
+    }
+
+    /// Reject parts whose count does not match the builder's instance count.
+    @Test("Builder rejects an incorrect parts count.")
+    func testIncorrectPartsCount() throws {
+        let arrangement = Arrangement.pingPongArrangement
+        let builder = try CombinedNodeBuilder(
+            arrangement: arrangement,
+            instances: arrangement.allInstances
+        )
+        var names = CombinedNodeBuilder.NameCache()
+
+        #expect(throws: (any Error).self) { try builder.build([], names: &names) }
+    }
 }

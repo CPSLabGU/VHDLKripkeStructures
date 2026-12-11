@@ -49,6 +49,17 @@ struct SignalTypeTests {
         )
         #expect(
             SignalType.ranged(
+                type: .stdULogicVector(
+                    size: .downto(
+                        upper: .literal(value: .integer(value: 2)),
+                        lower: .literal(value: .integer(value: 0))
+                    )
+                )
+            )
+            .default == .vector(value: .bits(value: BitVector(values: [.low, .low, .low])))
+        )
+        #expect(
+            SignalType.ranged(
                 type: .unsigned(
                     size: .downto(
                         upper: .literal(value: .integer(value: 3)),
