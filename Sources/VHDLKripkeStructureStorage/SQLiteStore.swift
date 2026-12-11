@@ -184,7 +184,9 @@ public actor SQLiteStore: KripkeStructureStore {
         try database.execute("PRAGMA user_version = 2")
     }
 
-    /// Close the database and release its prepared statements. Repeated closure is harmless.
+    /// Close the database and release its prepared statements.
+    ///
+    /// Repeated closure is harmless.
     public func close() {
         self.connection = nil
     }
@@ -232,6 +234,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// Intern incoming nodes and insert UUID-based adjacency lists in one transaction.
+    ///
     /// Returns the incoming nodes' UUIDs in input order, including equal node values.
     package func addIndexedBatch(
         nodes: [SQLitePreparedNode],
