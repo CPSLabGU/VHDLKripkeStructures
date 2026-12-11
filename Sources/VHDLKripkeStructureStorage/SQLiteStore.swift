@@ -3,6 +3,7 @@ import Foundation
 import VHDLKripkeStructures
 
 /// An edge endpoint already stored or supplied in the current batch's node array.
+@usableFromInline
 package enum SQLiteBatchEndpoint: Sendable {
     /// An existing node identifier.
     case stored(UUID)
@@ -11,13 +12,14 @@ package enum SQLiteBatchEndpoint: Sendable {
 }
 
 /// A node with its identity hash and stored payload computed ahead of insertion.
+@usableFromInline
 package struct SQLitePreparedNode: Sendable {
     /// The node value used to confirm hash matches.
-    package let node: Node
+    @usableFromInline package let node: Node
     /// The indexed identity hash.
-    package let hash: Int64
+    @usableFromInline package let hash: Int64
     /// The stored JSON payload.
-    package let payload: Data
+    @usableFromInline package let payload: Data
 
     /// Prepare a node with an encoder from ``SQLiteStore/makeEncoder()``.
     package init(node: Node, encoder: JSONEncoder) throws {
@@ -28,15 +30,17 @@ package struct SQLitePreparedNode: Sendable {
 }
 
 /// One source adjacency list in an indexed insertion batch.
+@usableFromInline
 package struct SQLiteBatchAdjacency: Sendable {
     /// The source node, either stored or incoming.
-    package let source: SQLiteBatchEndpoint
+    @usableFromInline package let source: SQLiteBatchEndpoint
     /// The target nodes, either stored or incoming.
-    package let targets: [SQLiteBatchEndpoint]
+    @usableFromInline package let targets: [SQLiteBatchEndpoint]
     /// The cost shared by this source list.
-    package let cost: Cost
+    @usableFromInline package let cost: Cost
 
     /// Create an adjacency list for indexed batch insertion.
+    @inlinable
     package init(source: SQLiteBatchEndpoint, targets: [SQLiteBatchEndpoint], cost: Cost) {
         self.source = source
         self.targets = targets
@@ -45,11 +49,12 @@ package struct SQLiteBatchAdjacency: Sendable {
 }
 
 /// A node record prepared for batch import with its source identifier.
+@usableFromInline
 struct SQLiteImportedNode: Sendable {
     /// The identifier from the source JSON Lines file.
-    let id: UUID
+    @usableFromInline let id: UUID
     /// The node and its prepared storage representation.
-    let prepared: SQLitePreparedNode
+    @usableFromInline let prepared: SQLitePreparedNode
 }
 
 /// A disk-backed graph store with atomic writes and bounded, indexed reads.
@@ -112,6 +117,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// An encoder producing the store's payloads and identity keys; create one per concurrent worker.
+    @inlinable
     package static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

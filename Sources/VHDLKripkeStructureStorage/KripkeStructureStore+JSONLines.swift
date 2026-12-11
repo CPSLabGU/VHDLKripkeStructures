@@ -2,55 +2,101 @@ import Foundation
 import VHDLKripkeStructures
 
 /// JSON Lines record describing the exported graph format.
+@usableFromInline
 struct KripkeStructureHeader: Codable {
     /// The record discriminator.
-    let type: String
+    @usableFromInline let type: String
     /// The format name.
-    let format: String
+    @usableFromInline let format: String
     /// The format version.
-    let version: Int
+    @usableFromInline let version: Int
+
+    /// Create a header record for the JSON Lines export.
+    @inlinable
+    init(type: String, format: String, version: Int) {
+        self.type = type
+        self.format = format
+        self.version = version
+    }
 }
 
 /// JSON Lines record containing one graph node.
+@usableFromInline
 struct KripkeStructureNodeRecord: Codable, Sendable {
     /// The record discriminator.
-    let type: String
+    @usableFromInline let type: String
     /// The node's stable identifier.
-    let id: UUID
+    @usableFromInline let id: UUID
     /// The node value.
-    let node: Node
+    @usableFromInline let node: Node
+
+    /// Create a node record for the JSON Lines export.
+    @inlinable
+    init(type: String, id: UUID, node: Node) {
+        self.type = type
+        self.id = id
+        self.node = node
+    }
 }
 
 /// JSON Lines record marking an initial node.
+@usableFromInline
 struct KripkeStructureInitialRecord: Codable, Sendable {
     /// The record discriminator.
-    let type: String
+    @usableFromInline let type: String
     /// The initial node's identifier.
-    let nodeID: UUID
+    @usableFromInline let nodeID: UUID
+
+    /// Create an initial-node record for the JSON Lines export.
+    @inlinable
+    init(type: String, nodeID: UUID) {
+        self.type = type
+        self.nodeID = nodeID
+    }
 }
 
 /// JSON Lines record containing one directed, costed transition.
+@usableFromInline
 struct KripkeStructureEdgeRecord: Codable, Sendable {
     /// The record discriminator.
-    let type: String
+    @usableFromInline let type: String
     /// The source node's identifier.
-    let sourceID: UUID
+    @usableFromInline let sourceID: UUID
     /// The target node's identifier.
-    let targetID: UUID
+    @usableFromInline let targetID: UUID
     /// The transition cost.
-    let cost: Cost
+    @usableFromInline let cost: Cost
+
+    /// Create an edge record for the JSON Lines export.
+    @inlinable
+    init(type: String, sourceID: UUID, targetID: UUID, cost: Cost) {
+        self.type = type
+        self.sourceID = sourceID
+        self.targetID = targetID
+        self.cost = cost
+    }
 }
 
 /// JSON Lines record terminating the export and recording its counts.
+@usableFromInline
 struct KripkeStructureFooter: Codable {
     /// The record discriminator.
-    let type: String
+    @usableFromInline let type: String
     /// The exported node count.
-    let nodeCount: Int
+    @usableFromInline let nodeCount: Int
     /// The exported initial-node count.
-    let initialNodeCount: Int
+    @usableFromInline let initialNodeCount: Int
     /// The exported edge count.
-    let edgeCount: Int
+    @usableFromInline let edgeCount: Int
+
+    /// Create a footer record for the JSON Lines export.
+    @inlinable
+    init(type: String, nodeCount: Int, initialNodeCount: Int, edgeCount: Int) {
+        self.type = type
+        self.nodeCount = nodeCount
+        self.initialNodeCount = initialNodeCount
+        self.edgeCount = edgeCount
+    }
 }
 
 /// Add incremental JSON Lines export to graph stores.

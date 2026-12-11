@@ -13,6 +13,7 @@ public struct EdgeView: Equatable, Hashable, Codable, Sendable {
     /// The source node's outgoing edges, in transition order.
     public let edges: [Edge]
     /// Create an edge view for a source node and its outgoing edges.
+    @inlinable
     public init(node: Node, nodeId: UUID, edges: [Edge]) {
         self.node = node
         self.nodeId = nodeId

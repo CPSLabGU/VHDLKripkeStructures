@@ -3,36 +3,64 @@ import Foundation
 import VHDLKripkeStructures
 
 /// A stored node row exported without decoding its payload.
+@usableFromInline
 struct SQLiteExportNode: Sendable {
     /// The node's UUID text.
-    let id: String
+    @usableFromInline let id: String
     /// The node's stored JSON payload.
-    let payload: Data
+    @usableFromInline let payload: Data
+
+    /// Create an export node with its identifier and stored payload.
+    @inlinable
+    init(id: String, payload: Data) {
+        self.id = id
+        self.payload = payload
+    }
+
 }
 
 /// A stored edge row exported without decoding its endpoints or cost.
+@usableFromInline
 struct SQLiteExportEdge: Sendable {
     /// The source node's UUID text.
-    let source: String
+    @usableFromInline let source: String
     /// The target node's UUID text.
-    let target: String
+    @usableFromInline let target: String
     /// The edge's stored JSON cost.
-    let cost: Data
+    @usableFromInline let cost: Data
+
+    /// Create an export edge with its source, target, and stored cost.
+    @inlinable
+    init(source: String, target: String, cost: Data) {
+        self.source = source
+        self.target = target
+        self.cost = cost
+    }
 }
 
 /// The exact cursor for continuing an edge scan, including cost bytes for parallel edges.
+@usableFromInline
 struct SQLiteExportEdgeCursor: Sendable {
     /// The source node's UUID text.
-    let source: String
+    @usableFromInline let source: String
     /// The target node's UUID text.
-    let target: String
+    @usableFromInline let target: String
     /// The stored edge cost.
-    let cost: Data
+    @usableFromInline let cost: Data
+
+    /// Create an export edge cursor with its source, target, and stored cost.
+    @inlinable
+    init(source: String, target: String, cost: Data) {
+        self.source = source
+        self.target = target
+        self.cost = cost
+    }
 }
 
 /// Export stored identities directly, without node-value lookups or edge target decoding.
 extension SQLiteStore {
     /// A decoder matching the store's payload encoding.
+    @inlinable
     static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.nonConformingFloatDecodingStrategy = .convertFromString(

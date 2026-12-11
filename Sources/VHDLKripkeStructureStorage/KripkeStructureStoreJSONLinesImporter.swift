@@ -303,6 +303,7 @@ private enum JSONLinesRecord: Decodable {
     }
 
     /// Decode the enum case selected by the record's `type` field.
+    @inlinable
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let type = try container.decode(String.self, forKey: .type)

@@ -8,6 +8,7 @@ public struct StorePage<Element: Sendable>: Sendable {
     public let nextCursor: StoreCursor?
 
     /// Create a page of values and its optional continuation cursor.
+    @inlinable
     public init(items: [Element], nextCursor: StoreCursor?) {
         self.items = items
         self.nextCursor = nextCursor

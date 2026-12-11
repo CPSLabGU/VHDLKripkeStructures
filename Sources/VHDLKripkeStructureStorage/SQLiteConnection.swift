@@ -10,6 +10,7 @@ public struct SQLiteStoreError: Error, Sendable {
 }
 
 /// A bound SQLite value.
+@usableFromInline
 enum SQLiteValue {
     /// A signed integer.
     case integer(Int64)
@@ -96,6 +97,7 @@ final class SQLiteConnection {
     }
 
     /// Read a required blob column without retaining SQLite-owned memory.
+    @inlinable
     func data(_ statement: OpaquePointer, column: Int32) throws -> Data {
         guard sqlite3_column_type(statement, column) == SQLITE_BLOB else {
             throw StorageError.corruptedStore(message: "Expected binary model data.")
@@ -106,6 +108,7 @@ final class SQLiteConnection {
     }
 
     /// Read a required UUID column.
+    @inlinable
     func uuid(_ statement: OpaquePointer, column: Int32) throws -> UUID {
         guard let value = UUID(uuidString: try self.text(statement, column: column)) else {
             throw StorageError.corruptedStore(message: "Invalid stored UUID.")
@@ -114,6 +117,7 @@ final class SQLiteConnection {
     }
 
     /// Read a required text column.
+    @inlinable
     func text(_ statement: OpaquePointer, column: Int32) throws -> String {
         guard let text = sqlite3_column_text(statement, column) else {
             throw StorageError.corruptedStore(message: "Expected stored text.")
