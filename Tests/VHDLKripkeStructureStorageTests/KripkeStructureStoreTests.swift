@@ -4,6 +4,8 @@ import VHDLKripkeStructures
 import VHDLKripkeStructureStorage
 import VHDLParsing
 
+// swiftlint:disable file_length
+
 /// Backends that should run the shared store contract tests.
 private enum StoreBackend: String, CaseIterable, Sendable {
     /// The in-memory implementation of the storage contract.
@@ -102,6 +104,73 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.id(node: equal) == id)
         #expect(try await store.ids(nodes: [missing, first, equal]) == [nil, id, id])
         #expect(try await store.nodes(ids: [id]) == [first])
+    }
+
+    /// Verify imported identifiers preserve linked-list order and failed inserts leave the store usable.
+    @Test(
+        "Stable imported IDs preserve node order and reject duplicate identities.",
+        arguments: StoreBackend.allCases
+    )
+    fileprivate func testStableImportedIDs(backend: StoreBackend) async throws {
+        let store = try await backend.makeStore()
+        let first = try makeNode(1)
+        let second = try makeNode(2)
+        let firstID = UUID()
+        let secondID = UUID()
+
+        try await store.addNode(node: first, withID: firstID)
+        #expect(try await store.id(node: first) == firstID)
+        await #expect(throws: (any Error).self) { try await store.addNode(node: second, withID: firstID) }
+        await #expect(throws: (any Error).self) { try await store.addNode(node: first, withID: secondID) }
+        try await store.addNode(node: second, withID: secondID)
+
+        let page = try await store.nodes(after: nil, limit: 1)
+        #expect(page.items == [first])
+        let cursor = try #require(page.nextCursor)
+        #expect(try await store.nodes(after: cursor, limit: 1).items == [second])
+        #expect(try await store.nodeCount == 2)
+    }
+
+    /// Verify empty graph batches are no-ops and duplicate batch nodes are rejected atomically.
+    @Test(
+        "Empty graph batches are no-ops and duplicate nodes are rejected.",
+        arguments: StoreBackend.allCases
+    )
+    fileprivate func testAddNodesAndEdgesValidation(backend: StoreBackend) async throws {
+        let store = try await backend.makeStore()
+        let node = try makeNode(1)
+        let id = try await store.addNode(node: node)
+
+        #expect(try await store.addNodesAndEdges(nodes: [], edges: []).isEmpty)
+        await #expect(throws: (any Error).self) {
+            try await store.addNodesAndEdges(nodes: [node, node], edges: [[], []])
+        }
+        await #expect(throws: (any Error).self) {
+            try await store.addNodesAndEdges(nodes: [node], edges: [])
+        }
+        #expect(try await store.nodes(after: nil, limit: 1).items == [node])
+        #expect(try await store.id(node: node) == id)
+        #expect(try await store.edgeCount == 0)
+    }
+
+    /// Verify initial-node cursors reject nonempty positions for an empty list and out-of-range indices.
+    @Test("In-memory initial-node cursors reject empty-list and out-of-range positions.")
+    fileprivate func testInitialNodeCursorBounds() async throws {
+        let store = InMemoryStore()
+        let zero = 0
+        let emptyCursor = StoreCursor(token: withUnsafeBytes(of: zero) { Data($0) })
+        await #expect(throws: (any Error).self) {
+            try await store.initialNodes(after: emptyCursor, limit: 1)
+        }
+
+        let node = try makeNode(1)
+        let id = try await store.addNode(node: node)
+        try await store.makeInitial(node: id)
+        let outOfRange = 1
+        let cursor = StoreCursor(token: withUnsafeBytes(of: outOfRange) { Data($0) })
+        await #expect(throws: (any Error).self) {
+            try await store.initialNodes(after: cursor, limit: 1)
+        }
     }
 
     /// Verify bulk node insertion and retrieval preserve the requested order.
@@ -482,3 +551,5 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await !store.isInitial(node: newId))
     }
 }
+
+// swiftlint:enable file_length

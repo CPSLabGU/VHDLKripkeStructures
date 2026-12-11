@@ -607,10 +607,8 @@ extension StoreCursor {
             guard self.token.count == MemoryLayout<uuid_t>.size else {
                 throw StorageError.invalidInput(message: "Malformed cursor.")
             }
-            return try self.token.withUnsafeBytes {
-                // swiftlint:disable:next closure_parameter_position
-                (pointer: UnsafeRawBufferPointer) throws(StorageError) -> UUID in
-                let uuid = pointer.loadUnaligned(as: uuid_t.self)
+            return self.token.withUnsafeBytes {
+                let uuid = $0.loadUnaligned(as: uuid_t.self)
                 return UUID(uuid: uuid)
             }
         }
@@ -622,10 +620,8 @@ extension StoreCursor {
             guard self.token.count == MemoryLayout<Int>.size else {
                 throw StorageError.invalidInput(message: "Malformed cursor.")
             }
-            return try self.token.withUnsafeBytes {
-                // swiftlint:disable:next closure_parameter_position
-                (pointer: UnsafeRawBufferPointer) throws(StorageError) -> Int in
-                pointer.loadUnaligned(as: Int.self)
+            return self.token.withUnsafeBytes {
+                $0.loadUnaligned(as: Int.self)
             }
         }
     }
