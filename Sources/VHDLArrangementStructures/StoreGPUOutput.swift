@@ -15,8 +15,10 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
     let output: Store
     /// Packed keys already written successfully to SQLite.
     private var storedIDs: [UInt64: UUID] = [:]
-    /// Decoded component nodes by instance and packed local index, bounded by component graph sizes.
-    private var componentNodes: [[Node?]]
+    /// Precomputed component parts by instance and packed local index, bounded by component graph sizes.
+    private var componentParts: [[CombinedNodeBuilder.Part?]]
+    /// Arrangement lookups computed on first use.
+    private var builder: CombinedNodeBuilder?
 
     /// Create a sink for the serial stream of GPU batches.
     init(
@@ -29,7 +31,7 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
         self.components = components
         self.input = input
         self.output = output
-        self.componentNodes = input.nodeIDs.map { Array(repeating: nil, count: $0.count) }
+        self.componentParts = input.nodeIDs.map { Array(repeating: nil, count: $0.count) }
     }
 
     /// Resolve batch-local component payloads and commit all nodes and edges atomically.
@@ -50,26 +52,34 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
     /// Decode combined node payloads for the supplied keys in order.
     private func materialize(_ keys: [UInt64]) async throws -> [Node] {
         guard !keys.isEmpty else { return [] }
-        let cache = try await self.loadComponents(keys)
+        let (builder, cache) = try await self.loadComponents(keys)
         let input = self.input
-        let arrangement = self.arrangement
         return try await keys.orderedChunkMap { chunk in
-            try chunk.map { try Self.combine($0, cache: cache, input: input, arrangement: arrangement) }
+            var names = CombinedNodeBuilder.NameCache()
+            return try chunk.map {
+                try Self.combine($0, builder: builder, cache: cache, input: input, names: &names)
+            }
         }
     }
 
-    /// Decode each component node at most once for the lifetime of the sink.
-    private func loadComponents(_ keys: [UInt64]) async throws -> [[Node?]] {
+    /// Decode and precompute each component node at most once for the lifetime of the sink.
+    private func loadComponents(
+        _ keys: [UInt64]
+    ) async throws -> (CombinedNodeBuilder, [[CombinedNodeBuilder.Part?]]) {
+        let builder =
+            try self.builder
+            ?? CombinedNodeBuilder(arrangement: self.arrangement, instances: self.input.instances)
+        self.builder = builder
         for index in self.input.instances.indices {
             let shift = UInt64(self.input.shifts[index])
             let mask = self.input.masks[index]
             var missing: Set<Int> = []
             for key in keys {
                 let local = Int((key >> shift) & mask)
-                guard self.componentNodes[index].indices.contains(local) else {
+                guard self.componentParts[index].indices.contains(local) else {
                     throw StorageError.corruptedStore(message: "GPU returned an invalid component index.")
                 }
-                if self.componentNodes[index][local] == nil { missing.insert(local) }
+                if self.componentParts[index][local] == nil { missing.insert(local) }
             }
             guard !missing.isEmpty else { continue }
             guard let component = self.components[self.input.instances[index]] else {
@@ -80,26 +90,29 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
             guard nodes.count == locals.count else {
                 throw StorageError.corruptedStore(message: "Incorrect GPU component payload count.")
             }
-            for (local, node) in zip(locals, nodes) { self.componentNodes[index][local] = node }
+            for (local, node) in zip(locals, nodes) {
+                self.componentParts[index][local] = try builder.part(node, instance: index)
+            }
         }
-        return self.componentNodes
+        return (builder, self.componentParts)
     }
 
-    /// Build the combined node for a packed key from cached component nodes.
+    /// Build the combined node for a packed key from cached component parts.
     private static func combine(
         _ key: UInt64,
-        cache: [[Node?]],
+        builder: CombinedNodeBuilder,
+        cache: [[CombinedNodeBuilder.Part?]],
         input: StoreGPUInput,
-        arrangement: Arrangement
+        names: inout CombinedNodeBuilder.NameCache
     ) throws -> Node {
-        let scoped = try input.instances.indices.map { index in
+        let parts = try input.instances.indices.map { index in
             let local = Int((key >> UInt64(input.shifts[index])) & input.masks[index])
-            guard let node = cache[index][local] else {
+            guard let part = cache[index][local] else {
                 throw StorageError.corruptedStore(message: "A GPU component payload is missing.")
             }
-            return ScopedNode(instance: input.instances[index], node: node)
+            return part
         }
-        return Node(node: CombinedNode(scopedNodes: scoped), arrangement: arrangement)
+        return try builder.build(parts, names: &names)
     }
 
     /// Materialize only previously unseen keys and store edges without constructing Edge objects.
@@ -123,14 +136,14 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
                 }
                 return (source: source, targets: targets, cost: list.cost)
             }
-        let cache = try await self.loadComponents(incoming)
+        let (builder, cache) = try await self.loadComponents(incoming)
         let input = self.input
-        let arrangement = self.arrangement
         let nodes = try await incoming.orderedChunkMap { chunk in
             let encoder = SQLiteStore.makeEncoder()
+            var names = CombinedNodeBuilder.NameCache()
             return try chunk.map { key in
                 try SQLitePreparedNode(
-                    node: Self.combine(key, cache: cache, input: input, arrangement: arrangement),
+                    node: Self.combine(key, builder: builder, cache: cache, input: input, names: &names),
                     encoder: encoder
                 )
             }
