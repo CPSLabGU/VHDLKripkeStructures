@@ -483,6 +483,15 @@ public actor InMemoryStore: KripkeStructureStore {
         self.initialNodes.append(contentsOf: newNodes)
     }
 
+    /// Retrieve a node by its UUID.
+    @inlinable
+    public func node(id: UUID) async throws(StorageError) -> Node {
+        guard let node = self.nodes[id] else {
+            throw StorageError.invalidInput(message: "Node does not exist in storage.")
+        }
+        return node
+    }
+
     /// Retrieve nodes by their UUIDs.
     @inlinable
     public func nodes(ids: [UUID]) async throws(StorageError) -> [Node] {

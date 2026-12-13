@@ -193,6 +193,14 @@ public protocol KripkeStructureStore: Sendable {
     /// - Throws: An error if the operation fails.
     func makeInitial(nodes: [UUID]) async throws
 
+    /// Retrieve a node by its UUID.
+    ///
+    /// - Parameter id: The UUID of the node to retrieve.
+    /// - Returns: The node corresponding to the given UUID.
+    /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Node``.
+    func node(id: UUID) async throws -> Node
+
     /// Retrieve nodes by their UUIDs.
     ///
     /// - Parameter ids: The UUIDs of the nodes to retrieve.

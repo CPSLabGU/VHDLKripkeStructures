@@ -103,7 +103,9 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.exists(node: equal))
         #expect(try await store.id(node: equal) == id)
         #expect(try await store.ids(nodes: [missing, first, equal]) == [nil, id, id])
+        #expect(try await store.node(id: id) == first)
         #expect(try await store.nodes(ids: [id]) == [first])
+        await #expect(throws: (any Error).self) { try await store.node(id: UUID()) }
     }
 
     /// Verify imported identifiers preserve linked-list order and failed inserts leave the store usable.

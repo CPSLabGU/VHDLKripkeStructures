@@ -112,6 +112,12 @@ struct StoreOnlyTestStore: KripkeStructureStore {
         return try await self.backing.nodes(ids: ids)
     }
 
+    /// Forward component point-node reads.
+    func node(id: UUID) async throws -> Node {
+        try self.read()
+        return try await self.backing.node(id: id)
+    }
+
     /// Reject component and output whole-graph node traversal.
     func nodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node> {
         throw StorageError.invalidInput(message: "Whole-graph node reads are forbidden.")

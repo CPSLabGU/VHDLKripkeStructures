@@ -411,6 +411,17 @@ extension SQLiteStore {
         return try nodes.map { try self.lookup($0, database: database) }
     }
 
+    /// Retrieve a node by its UUID.
+    public func node(id: UUID) throws -> Node {
+        let database = try self.database
+        return try database.statement("SELECT payload FROM nodes WHERE id = ?", [.text(id.uuidString)]) {
+            guard try database.next($0) else {
+                throw StorageError.invalidInput(message: "Node does not exist in storage.")
+            }
+            return try self.decoder.decode(Node.self, from: database.data($0, column: 0))
+        }
+    }
+
     /// Retrieve nodes in requested UUID order, rejecting missing IDs.
     public func nodes(ids: [UUID]) throws -> [Node] {
         let database = try self.database
