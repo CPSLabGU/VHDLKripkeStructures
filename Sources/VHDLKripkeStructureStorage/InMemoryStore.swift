@@ -62,6 +62,7 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Add edges to a node.
     @inlinable
+    @discardableResult
     public func addEdges(node: UUID, edges: [Edge]) async throws(StorageError) -> [UUID] {
         guard self.nodes[node] != nil else {
             throw StorageError.invalidInput(message: "Adding edges to a node that doesn't exist.")
@@ -105,6 +106,7 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Add edges to miltiple nodes.
     @inlinable
+    @discardableResult
     public func addEdges(nodes: [UUID], edges: [[Edge]]) async throws(StorageError) -> [[UUID]] {
         let nodesSet = Set(nodes)
         guard nodesSet.count == nodes.count, nodes.count == edges.count else {
@@ -167,6 +169,7 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Add or get a node to the storage.
     @inlinable
+    @discardableResult
     public func addNode(node: Node) async throws(StorageError) -> UUID {
         try self.performGetOrAddNode(node: node)
     }
@@ -179,6 +182,7 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Add or get multiple nodes to the storage.
     @inlinable
+    @discardableResult
     public func addNodes(nodes: [Node]) async throws(StorageError) -> [UUID] {
         var ids: [UUID] = []
         var newIDs: [UUID] = []
@@ -215,6 +219,7 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Add multiple nodes with their corresponding edges to the storage.
     @inlinable
+    @discardableResult
     public func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws(StorageError) -> [UUID] {
         let nodeSet = Set(nodes)
         guard nodeSet.count == nodes.count else {

@@ -25,6 +25,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: One target UUID per input edge, in input order, including duplicate or existing edges.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
+    @discardableResult
     func addEdges(node: UUID, edges: [Edge]) async throws -> [UUID]
 
     /// Add edges to multiple nodes.
@@ -40,6 +41,7 @@ public protocol KripkeStructureStore: Sendable {
     /// including duplicate or existing edges.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
+    @discardableResult
     func addEdges(nodes: [UUID], edges: [[Edge]]) async throws -> [[UUID]]
 
     /// Add a single node to the store if it doesn't exist.
@@ -48,6 +50,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: The UUID of the added or existing node.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``.
+    @discardableResult
     func addNode(node: Node) async throws -> UUID
 
     /// Add a node with a stable caller-supplied identifier, for importing serialized graphs.
@@ -67,6 +70,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: The UUIDs of the added or existing nodes.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``.
+    @discardableResult
     func addNodes(nodes: [Node]) async throws -> [UUID]
 
     /// Add multiple nodes and their corresponding edges to the store.
@@ -77,6 +81,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: The UUIDs of the added or existing nodes.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``, ``Edge``.
+    @discardableResult
     func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws -> [UUID]
 
     /// Retrieve the number of edges for a given node.

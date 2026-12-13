@@ -139,6 +139,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// Intern a node by value and return its UUID.
+    @discardableResult
     public func addNode(node: Node) throws -> UUID {
         let database = try self.database
         return try database.transaction { try self.intern(node, database: database) }
@@ -158,6 +159,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// Atomically intern nodes, preserving input order and repeated values.
+    @discardableResult
     public func addNodes(nodes: [Node]) throws -> [UUID] {
         let database = try self.database
         return try database.transaction {
@@ -166,6 +168,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// Atomically register source nodes and their edges, returning source IDs in input order.
+    @discardableResult
     public func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) throws -> [UUID] {
         guard nodes.count == edges.count, Set(nodes).count == nodes.count else {
             throw StorageError.invalidInput(message: "Source nodes must be unique and match the edge arrays.")
@@ -220,6 +223,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// Append distinct edges, interning targets and returning one UUID per input edge.
+    @discardableResult
     public func addEdges(node: UUID, edges: [Edge]) throws -> [UUID] {
         let database = try self.database
         return try database.transaction {
@@ -229,6 +233,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// Atomically append edges, preserving the grouping and order of target IDs.
+    @discardableResult
     public func addEdges(nodes: [UUID], edges: [[Edge]]) throws -> [[UUID]] {
         guard nodes.count == edges.count, Set(nodes).count == nodes.count else {
             throw StorageError.invalidInput(message: "Source IDs must be unique and match the edge arrays.")
