@@ -47,9 +47,10 @@ extension SQLiteStore {
     }
 
     /// Read initial nodes in insertion order.
-    public func initialNodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<Node> {
+    public func initialNodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<NodeView> {
         let page = try self.readPage(after: cursor, limit: limit, initial: true)
-        return StorePage(items: page.items.map(\.node), nextCursor: page.nextCursor)
+        let views = page.items.map { NodeView(id: $0.nodeId, node: $0.node) }
+        return StorePage(items: views, nextCursor: page.nextCursor)
     }
 
     /// Read complete adjacency lists for at most `limit` nodes, including nodes with no outgoing edges.

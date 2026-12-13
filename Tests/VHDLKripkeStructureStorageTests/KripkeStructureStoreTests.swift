@@ -338,7 +338,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         for _ in 0..<4 {
             let page = try await store.initialNodes(after: cursor, limit: 1)
             #expect(page.items.count <= 1)
-            result.append(contentsOf: page.items)
+            result.append(contentsOf: page.items.map(\.node))
             cursor = page.nextCursor
             if cursor == nil {
                 break
@@ -362,7 +362,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
 
         #expect(rest.nextCursor == nil)
         #expect(rest.items.count == 2)
-        #expect(Set(first.items + rest.items) == Set(nodes))
+        #expect(Set((first.items + rest.items).map(\.node)) == Set(nodes))
     }
 
     /// Verify node and edge pagination traverses the complete store.
@@ -504,7 +504,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.edges(node: targetID) == [selfEdge])
         let initials = try await store.initialNodes(after: nil, limit: .max)
         #expect(initials.items.count == 3)
-        #expect(Set(initials.items) == Set([original, source, target]))
+        #expect(Set(initials.items.map(\.node)) == Set([original, source, target]))
     }
 
     /// Verify empty loads leave both empty and populated stores unchanged.
@@ -546,11 +546,14 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.ids(nodes: [original, added, missing]) == [originalID, nil, nil])
         #expect(try await store.nodes(after: nil, limit: .max).items == [original])
         #expect(try await store.edges(node: originalID) == [originalEdge])
-        #expect(try await store.initialNodes(after: nil, limit: .max).items == [original])
+        #expect(try await store.initialNodes(after: nil, limit: .max).items.map(\.node) == [original])
         let valid = KripkeStructure(nodes: [added], edges: [added: []], initialStates: [added])
         try await store.load(structure: valid)
         #expect(Set(try await store.nodes(after: nil, limit: .max).items) == Set([original, added]))
-        #expect(Set(try await store.initialNodes(after: nil, limit: .max).items) == Set([original, added]))
+        #expect(
+            Set(try await store.initialNodes(after: nil, limit: .max).items.map(\.node))
+                == Set([original, added])
+        )
     }
 
     /// Verify reset clears graph data and leaves the store reusable.

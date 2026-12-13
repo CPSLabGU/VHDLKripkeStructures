@@ -359,7 +359,7 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Get all initial nodes.
     @inlinable
     public func initialNodes(after cursor: StoreCursor?, limit: Int) async throws(StorageError) -> StorePage<
-        Node
+        NodeView
     > {
         guard limit > 0 else {
             throw StorageError.invalidInput(message: "Limit must be positive.")
@@ -382,11 +382,11 @@ public actor InMemoryStore: KripkeStructureStore {
         }
         let endIndex = startIndex + min(self.initialNodes.count - startIndex, limit)
         let nodes = try self.initialNodes[startIndex..<endIndex]
-            .map { node throws(StorageError) -> Node in
-                guard let node = self.nodes[node] else {
+            .map { node throws(StorageError) -> NodeView in
+                guard let nodeObj = self.nodes[node] else {
                     throw StorageError.corruptedStore(message: "Missing node at ID \(node)")
                 }
-                return node
+                return NodeView(id: node, node: nodeObj)
             }
         let cursor = endIndex != self.initialNodes.endIndex ? StoreCursor(index: endIndex) : nil
         return StorePage(items: nodes, nextCursor: cursor)

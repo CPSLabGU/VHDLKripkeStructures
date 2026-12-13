@@ -33,7 +33,7 @@ extension KripkeStructure {
         var initialNodes: Set<Node> = []
         repeat {
             let page = try await store.initialNodes(after: initialNodesCursor, limit: pageSize)
-            initialNodes.formUnion(page.items)
+            initialNodes.formUnion(page.items.map(\.node))
             initialNodesCursor = page.nextCursor
         } while initialNodesCursor != nil
         var nodesCursor: StoreCursor?

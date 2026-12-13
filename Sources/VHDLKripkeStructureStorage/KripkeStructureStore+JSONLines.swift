@@ -283,16 +283,8 @@ extension KripkeStructureStore {
             var initialCursor: StoreCursor?
             repeat {
                 let page = try await self.initialNodes(after: initialCursor, limit: pageSize)
-                let ids = try await self.ids(nodes: page.items)
-                guard ids.count == page.items.count else {
-                    throw StorageError.corruptedStore(
-                        message: "Initial node ID count does not match node count."
-                    )
-                }
+                let ids = page.items.map(\.id)
                 for id in ids {
-                    guard let id else {
-                        throw StorageError.corruptedStore(message: "An initial node has no stored ID.")
-                    }
                     try writeLine(KripkeStructureInitialRecord(type: "initial", nodeID: id))
                     initialNodeCount += 1
                 }

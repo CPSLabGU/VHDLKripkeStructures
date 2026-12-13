@@ -276,7 +276,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         }
         #expect(try await store.nodes(after: nil, limit: .max).items == [original])
         #expect(try await store.edges(node: originalID).isEmpty)
-        #expect(try await store.initialNodes(after: nil, limit: .max).items == [original])
+        #expect(try await store.initialNodes(after: nil, limit: .max).items.map(\.node) == [original])
         await #expect(throws: SQLiteStoreError.self) {
             _ = try await store.addEdges(node: originalID, edges: targets.map { self.edge($0) })
         }
@@ -341,7 +341,10 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let restored = try await InMemoryStore(contentsOfJSONLines: fileURL)
         #expect(try await restored.ids(nodes: [source, target]) == ids.map { Optional($0) })
         #expect(Set(try await restored.edges(node: sourceID)) == Set(edges))
-        #expect(Set(try await restored.initialNodes(after: nil, limit: 2).items) == Set([source, target]))
+        #expect(
+            Set(try await restored.initialNodes(after: nil, limit: 2).items.map(\.node))
+                == Set([source, target])
+        )
         await sqlite.close()
     }
 

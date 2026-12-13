@@ -95,7 +95,7 @@ struct StoreOnlyTestStore: KripkeStructureStore {
     }
 
     /// Forward component initial-node pages.
-    func initialNodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node> {
+    func initialNodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<NodeView> {
         try self.read()
         return try await self.backing.initialNodes(after: cursor, limit: limit)
     }

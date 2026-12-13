@@ -4,6 +4,8 @@ import VHDLKripkeStructureStorage
 import VHDLMachines
 import VHDLParsing
 
+// swiftlint:disable type_body_length
+
 /// A store-backed traversal independent of the legacy graph-valued job processor.
 @usableFromInline
 actor StoreJobProcessor<Store: KripkeStructureStore> {
@@ -277,19 +279,22 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
             repeat {
                 try Task.checkCancellation()
                 let page = try await store.initialNodes(after: cursor, limit: 1024)
-                let reachable = try page.items.filter { node in
-                    try node.properties.allSatisfy { property in
-                        guard let name = mapping[property.key],
-                            self.arrangement.globalVariables.contains(name)
-                        else {
-                            return true
+                let reachable = try page.items.lazy.map(\.node)
+                    .filter { node in
+                        try node.properties.allSatisfy { property in
+                            guard let name = mapping[property.key],
+                                self.arrangement.globalVariables.contains(name)
+                            else {
+                                return true
+                            }
+                            guard let value = self.arrangement.startState[name] else {
+                                throw StorageError.invalidInput(
+                                    message: "An initial global value is missing."
+                                )
+                            }
+                            return property.value == value
                         }
-                        guard let value = self.arrangement.startState[name] else {
-                            throw StorageError.invalidInput(message: "An initial global value is missing.")
-                        }
-                        return property.value == value
                     }
-                }
                 for id in try await store.ids(nodes: reachable) {
                     guard let id else {
                         throw StorageError.corruptedStore(
@@ -359,3 +364,5 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
     }
 
 }
+
+// swiftlint:enable type_body_length

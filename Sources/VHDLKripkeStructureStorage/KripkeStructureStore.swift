@@ -164,7 +164,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: A page of initial nodes after the specified cursor.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``, ``StoreCursor``, ``StorePage``.
-    func initialNodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node>
+    func initialNodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<NodeView>
 
     /// Check if a node is marked as an initial node in the store.
     ///

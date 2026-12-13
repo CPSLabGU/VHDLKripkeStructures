@@ -186,7 +186,7 @@ struct FrontierKernelsTests {
         for instance in input.instances {
             let store = try #require(components[instance])
             let mapping = try #require(arrangement.reverseExternalMappings[instance.name])
-            let nodes = try await store.initialNodes(after: nil, limit: .max).items
+            let nodes = try await store.initialNodes(after: nil, limit: .max).items.map(\.node)
                 .filter { node in
                     node.properties.allSatisfy { property in
                         guard let name = mapping[property.key], arrangement.globalVariables.contains(name)
