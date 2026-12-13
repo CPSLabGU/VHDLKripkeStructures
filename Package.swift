@@ -14,7 +14,7 @@ let package = Package(
         // packages.
         .library(
             name: "VHDLKripkeStructures",
-            targets: ["VHDLKripkeStructures", "VHDLArrangementStructures", "VHDLKripkeStructureStorage"]
+            targets: ["VHDLKripkeStructures", "VHDLArrangementStructures", "VHDLKripkeStructureStorage", "CSQLite"]
         )
     ],
     dependencies: [
