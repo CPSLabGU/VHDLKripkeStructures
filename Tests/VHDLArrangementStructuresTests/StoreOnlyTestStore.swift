@@ -119,7 +119,7 @@ struct StoreOnlyTestStore: KripkeStructureStore {
     }
 
     /// Reject component and output whole-graph node traversal.
-    func nodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node> {
+    func nodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<NodeView> {
         throw StorageError.invalidInput(message: "Whole-graph node reads are forbidden.")
     }
 

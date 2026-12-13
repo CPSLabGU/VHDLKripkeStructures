@@ -174,7 +174,7 @@ struct SQLiteStoreJSONLinesTests {
             }
         try Data(([header] + records + [self.footer()]).joined(separator: "\n").utf8).write(to: file)
         let store = try await SQLiteStore(contentsOfJSONLines: file)
-        #expect(try await store.nodes(after: nil, limit: 1026).items == nodes)
+        #expect(try await store.nodes(after: nil, limit: 1026).items.map(\.node) == nodes)
         #expect(try await store.ids(nodes: nodes) == ids.map { Optional($0) })
         await store.close()
     }

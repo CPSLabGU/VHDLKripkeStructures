@@ -266,15 +266,8 @@ extension KripkeStructureStore {
             var nodesCursor: StoreCursor?
             repeat {
                 let page = try await self.nodes(after: nodesCursor, limit: pageSize)
-                let ids = try await self.ids(nodes: page.items)
-                guard ids.count == page.items.count else {
-                    throw StorageError.corruptedStore(message: "Node ID count does not match node count.")
-                }
-                for (node, id) in zip(page.items, ids) {
-                    guard let id else {
-                        throw StorageError.corruptedStore(message: "A stored node has no ID.")
-                    }
-                    try writeLine(KripkeStructureNodeRecord(type: "node", id: id, node: node))
+                for view in page.items {
+                    try writeLine(KripkeStructureNodeRecord(type: "node", id: view.id, node: view.node))
                     nodeCount += 1
                 }
                 nodesCursor = page.nextCursor

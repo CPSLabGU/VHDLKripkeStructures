@@ -41,9 +41,12 @@ extension SQLiteStore {
     }
 
     /// Read nodes in insertion order.
-    public func nodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<Node> {
+    public func nodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<NodeView> {
         let page = try self.readPage(after: cursor, limit: limit, initial: false)
-        return StorePage(items: page.items.map(\.node), nextCursor: page.nextCursor)
+        return StorePage(
+            items: page.items.map { NodeView(id: $0.nodeId, node: $0.node) },
+            nextCursor: page.nextCursor
+        )
     }
 
     /// Read initial nodes in insertion order.

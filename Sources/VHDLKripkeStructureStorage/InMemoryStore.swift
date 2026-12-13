@@ -505,7 +505,9 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Fetch all nodes after the given cursor, up to the specified limit.
     @inlinable
-    public func nodes(after cursor: StoreCursor?, limit: Int) async throws(StorageError) -> StorePage<Node> {
+    public func nodes(after cursor: StoreCursor?, limit: Int) async throws(StorageError) -> StorePage<
+        NodeView
+    > {
         guard limit > 0 else {
             throw StorageError.invalidInput(message: "Limit must be positive.")
         }
@@ -517,7 +519,7 @@ public actor InMemoryStore: KripkeStructureStore {
         } else {
             return StorePage(items: [], nextCursor: nil)
         }
-        var nodes: [Node] = []
+        var nodes: [NodeView] = []
         var processedItems = 0
         repeat {
             guard let id = nextId else {
@@ -526,7 +528,7 @@ public actor InMemoryStore: KripkeStructureStore {
             guard let node = self.nodes[id], let linkedList = self.neighbours[id] else {
                 throw StorageError.corruptedStore(message: "Missing node at ID \(id)")
             }
-            nodes.append(node)
+            nodes.append(NodeView(id: id, node: node))
             processedItems += 1
             nextId = linkedList.next
         } while processedItems < limit

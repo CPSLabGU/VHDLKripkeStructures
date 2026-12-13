@@ -40,7 +40,7 @@ extension KripkeStructure {
         var nodes: [Node] = []
         repeat {
             let page = try await store.nodes(after: nodesCursor, limit: pageSize)
-            nodes += page.items
+            nodes += page.items.map(\.node)
             nodesCursor = page.nextCursor
         } while nodesCursor != nil
         self.init(nodes: nodes, edges: edges, initialStates: initialNodes)

@@ -161,18 +161,14 @@ struct StoreGPUInput: Sendable {
         repeat {
             try Task.checkCancellation()
             let page = try await store.nodes(after: cursor, limit: 1024)
-            let identifiers = try await store.ids(nodes: page.items)
-            guard identifiers.count == page.items.count else {
-                throw StorageError.corruptedStore(message: "Incorrect component ID count.")
-            }
-            for id in identifiers {
-                guard let id, indices[id] == nil, ids.count < Int(UInt32.max) else {
+            for view in page.items {
+                guard indices[view.id] == nil, ids.count < Int(UInt32.max) else {
                     throw StorageError.corruptedStore(
                         message: "Missing, repeated, or excessive component IDs."
                     )
                 }
-                indices[id] = UInt32(ids.count)
-                ids.append(id)
+                indices[view.id] = UInt32(ids.count)
+                ids.append(view.id)
             }
             cursor = page.nextCursor
         } while cursor != nil

@@ -263,7 +263,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
                 edges: [[self.edge(targets[0])], [self.edge(targets[1])]]
             )
         }
-        #expect(try await store.nodes(after: nil, limit: .max).items == [original])
+        #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [original])
         #expect(try await store.edges(node: originalID).isEmpty)
         #expect(try await store.isInitial(node: originalID))
         let structure = KripkeStructure(
@@ -274,7 +274,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         await #expect(throws: SQLiteStoreError.self) {
             try await store.load(structure: structure)
         }
-        #expect(try await store.nodes(after: nil, limit: .max).items == [original])
+        #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [original])
         #expect(try await store.edges(node: originalID).isEmpty)
         #expect(try await store.initialNodes(after: nil, limit: .max).items.map(\.node) == [original])
         await #expect(throws: SQLiteStoreError.self) {

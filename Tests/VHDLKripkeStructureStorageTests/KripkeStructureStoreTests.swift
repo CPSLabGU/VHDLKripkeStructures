@@ -127,9 +127,9 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         try await store.addNode(node: second, withID: secondID)
 
         let page = try await store.nodes(after: nil, limit: 1)
-        #expect(page.items == [first])
+        #expect(page.items.map(\.node) == [first])
         let cursor = try #require(page.nextCursor)
-        #expect(try await store.nodes(after: cursor, limit: 1).items == [second])
+        #expect(try await store.nodes(after: cursor, limit: 1).items.map(\.node) == [second])
         #expect(try await store.nodeCount == 2)
     }
 
@@ -150,7 +150,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         await #expect(throws: (any Error).self) {
             try await store.addNodesAndEdges(nodes: [node], edges: [])
         }
-        #expect(try await store.nodes(after: nil, limit: 1).items == [node])
+        #expect(try await store.nodes(after: nil, limit: 1).items.map(\.node) == [node])
         #expect(try await store.id(node: node) == id)
         #expect(try await store.edgeCount == 0)
     }
@@ -267,7 +267,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.edges(node: sourceID).count == 2)
         let page = try await store.nodes(after: nil, limit: .max)
         #expect(page.nextCursor == nil)
-        #expect(Set(page.items) == Set([source, first, second]))
+        #expect(Set(page.items.map(\.node)) == Set([source, first, second]))
         #expect(page.items.count == 3)
     }
 
@@ -295,7 +295,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(storedEdges.map(\.count) == [2, 0, 2])
         let page = try await store.nodes(after: nil, limit: .max)
         #expect(page.items.count == 5)
-        #expect(Set(page.items) == Set(sources + [first, second]))
+        #expect(Set(page.items.map(\.node)) == Set(sources + [first, second]))
     }
 
     /// Verify invalid sources never cause target insertion or partial edge updates.
@@ -317,7 +317,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         }
         #expect(try await !store.exists(node: target))
         #expect(try await store.edges(node: sourceID).isEmpty)
-        #expect(try await store.nodes(after: nil, limit: .max).items == [source])
+        #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [source])
     }
 
     /// Verify initial marking is idempotent and all initial nodes can be paged.
@@ -380,7 +380,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         for _ in 0..<4 {
             let page = try await store.nodes(after: cursor, limit: 1)
             #expect(page.items.count <= 1)
-            result.append(contentsOf: page.items)
+            result.append(contentsOf: page.items.map(\.node))
             cursor = page.nextCursor
             if cursor == nil {
                 break
@@ -500,7 +500,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.ids(nodes: [original, source, target]) == [originalID, sourceID, targetID])
         let page = try await store.nodes(after: nil, limit: .max)
         #expect(page.items.count == 3)
-        #expect(Set(page.items) == Set([original, source, target]))
+        #expect(Set(page.items.map(\.node)) == Set([original, source, target]))
         #expect(Set(try await store.edges(node: sourceID)) == Set([originalEdge, addedEdge]))
         #expect(try await store.edges(node: sourceID).count == 2)
         #expect(try await store.edges(node: targetID) == [selfEdge])
@@ -523,7 +523,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         try await store.makeInitial(node: id)
         try await store.load(structure: empty)
         #expect(try await store.id(node: node) == id)
-        #expect(try await store.nodes(after: nil, limit: .max).items == [node])
+        #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [node])
         #expect(try await store.edges(node: id) == [edge])
         #expect(try await store.isInitial(node: id))
     }
@@ -546,12 +546,14 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         )
         await #expect(throws: (any Error).self) { try await store.load(structure: malformed) }
         #expect(try await store.ids(nodes: [original, added, missing]) == [originalID, nil, nil])
-        #expect(try await store.nodes(after: nil, limit: .max).items == [original])
+        #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [original])
         #expect(try await store.edges(node: originalID) == [originalEdge])
         #expect(try await store.initialNodes(after: nil, limit: .max).items.map(\.node) == [original])
         let valid = KripkeStructure(nodes: [added], edges: [added: []], initialStates: [added])
         try await store.load(structure: valid)
-        #expect(Set(try await store.nodes(after: nil, limit: .max).items) == Set([original, added]))
+        #expect(
+            Set(try await store.nodes(after: nil, limit: .max).items.map(\.node)) == Set([original, added])
+        )
         #expect(
             Set(try await store.initialNodes(after: nil, limit: .max).items.map(\.node))
                 == Set([original, added])

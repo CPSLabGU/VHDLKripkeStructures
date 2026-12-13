@@ -219,7 +219,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: A page of nodes after the specified cursor.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``, ``StoreCursor``, ``StorePage``.
-    func nodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<Node>
+    func nodes(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<NodeView>
 
     /// Reset the store, clearing all nodes and edges.
     ///

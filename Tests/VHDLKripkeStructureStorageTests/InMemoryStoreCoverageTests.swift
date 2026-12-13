@@ -124,7 +124,7 @@ struct InMemoryStoreCoverageTests {
 
         #expect(try await store.nodeCount == 1)
         #expect(try await store.edgeCount == 0)
-        #expect(try await store.nodes(after: nil, limit: .max).items == [original])
+        #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [original])
         #expect(try await store.id(node: original) == originalID)
         let replacementID = try await store.addNode(node: first)
         #expect(try await store.nodes(ids: [replacementID]) == [first])
