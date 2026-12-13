@@ -18,7 +18,10 @@ public actor InMemoryStore: KripkeStructureStore {
     @usableFromInline var nodes: [UUID: Node] = [:]
 
     /// The id's of each node.
-    @usableFromInline var ids: [Node: NodeLinkedList] = [:]
+    @usableFromInline var ids: [Node: UUID] = [:]
+
+    /// The neighbours of each node.
+    @usableFromInline var neighbours: [UUID: NodeLinkedList] = [:]
 
     /// The initial nodes.
     @usableFromInline var initialNodes: [UUID] = []
@@ -73,7 +76,7 @@ public actor InMemoryStore: KripkeStructureStore {
         let lastNode = self.lastNode
         do {
             for edge in edges {
-                if let id = self.ids[edge.target]?.current {
+                if let id = self.ids[edge.target] {
                     ids.append(id)
                     continue
                 }
@@ -87,14 +90,12 @@ public actor InMemoryStore: KripkeStructureStore {
                     self.ids[node] = nil
                 }
                 self.nodes[$0] = nil
+                self.neighbours[$0] = nil
             }
             self.firstNode = firstNode
             self.lastNode = lastNode
             if let lastNode = lastNode {
-                guard let lastNodeObj = self.nodes[lastNode] else {
-                    throw StorageError.corruptedStore(message: "Database is corrupted. Please reset it.")
-                }
-                self.ids[lastNodeObj]?.next = nil
+                self.neighbours[lastNode]?.next = nil
             }
             throw error
         }
@@ -133,7 +134,7 @@ public actor InMemoryStore: KripkeStructureStore {
             for edgeArray in edges {
                 var idSubArray: [UUID] = []
                 for edge in edgeArray {
-                    if let id = self.ids[edge.target]?.current {
+                    if let id = self.ids[edge.target] {
                         idSubArray.append(id)
                         continue
                     }
@@ -149,14 +150,12 @@ public actor InMemoryStore: KripkeStructureStore {
                     self.ids[node] = nil
                 }
                 self.nodes[$0] = nil
+                self.neighbours[$0] = nil
             }
             self.firstNode = firstNode
             self.lastNode = lastNode
             if let lastNode = lastNode {
-                guard let lastNodeObj = self.nodes[lastNode] else {
-                    throw StorageError.corruptedStore(message: "Database is corrupted. Please reset it.")
-                }
-                self.ids[lastNodeObj]?.next = nil
+                self.neighbours[lastNode]?.next = nil
             }
             throw error
         }
@@ -191,7 +190,7 @@ public actor InMemoryStore: KripkeStructureStore {
         do {
             for node in nodes {
                 if let id = self.ids[node] {
-                    ids.append(id.current)
+                    ids.append(id)
                     continue
                 }
                 let id = try self.performAddNode(node: node)
@@ -200,15 +199,15 @@ public actor InMemoryStore: KripkeStructureStore {
             }
         } catch {
             let newNodes = newIDs.compactMap { self.nodes[$0] }
-            newIDs.forEach { self.nodes[$0] = nil }
+            newIDs.forEach {
+                self.nodes[$0] = nil
+                self.neighbours[$0] = nil
+            }
             newNodes.forEach { self.ids[$0] = nil }
             self.firstNode = firstNode
             self.lastNode = lastNode
             if let lastNode {
-                guard let lastNodeObj = self.nodes[lastNode] else {
-                    throw StorageError.corruptedStore(message: "Database is corrupted. Please reset it.")
-                }
-                self.ids[lastNodeObj]?.next = nil
+                self.neighbours[lastNode]?.next = nil
             }
             throw error
         }
@@ -243,7 +242,7 @@ public actor InMemoryStore: KripkeStructureStore {
         do {
             for (node, edgeArray) in zip(nodes, edges) {
                 let id: UUID
-                if let currentId = self.ids[node]?.current {
+                if let currentId = self.ids[node] {
                     ids.append(currentId)
                     id = currentId
                 } else {
@@ -266,14 +265,12 @@ public actor InMemoryStore: KripkeStructureStore {
             newIDs.forEach {
                 self.nodes[$0] = nil
                 self.edges[$0] = nil
+                self.neighbours[$0] = nil
             }
             self.firstNode = firstNode
             self.lastNode = lastNode
             if let lastNode {
-                guard let lastNodeObj = self.nodes[lastNode] else {
-                    throw StorageError.corruptedStore(message: "Database is corrupted. Please reset it.")
-                }
-                self.ids[lastNodeObj]?.next = nil
+                self.neighbours[lastNode]?.next = nil
             }
             throw error
         }
@@ -328,7 +325,8 @@ public actor InMemoryStore: KripkeStructureStore {
             guard let unwrappedNode = node else {
                 break
             }
-            guard let nodeObj = self.nodes[unwrappedNode], let linkedList = self.ids[nodeObj] else {
+            guard let nodeObj = self.nodes[unwrappedNode], let linkedList = self.neighbours[unwrappedNode]
+            else {
                 throw StorageError.corruptedStore(message: "Missing node at ID \(unwrappedNode)")
             }
             let edges = Array(self.edges[unwrappedNode] ?? [])
@@ -349,13 +347,13 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Get the ID for a given node if it exists in the store.
     @inlinable
     public func id(node: Node) async throws(StorageError) -> UUID? {
-        self.ids[node]?.current
+        self.ids[node]
     }
 
     /// Get the IDs for multiple nodes if they exist in the store.
     @inlinable
     public func ids(nodes: [Node]) async throws(StorageError) -> [UUID?] {
-        nodes.map { self.ids[$0]?.current }
+        nodes.map { self.ids[$0] }
     }
 
     /// Get all initial nodes.
@@ -415,7 +413,7 @@ public actor InMemoryStore: KripkeStructureStore {
             for node in structure.nodes {
                 if let id = self.ids[node] {
                     if structure.initialStates.contains(node) {
-                        initialNodes.insert(id.current)
+                        initialNodes.insert(id)
                     }
                     continue
                 }
@@ -426,7 +424,7 @@ public actor InMemoryStore: KripkeStructureStore {
                 }
             }
             for (node, edges) in structure.edges {
-                guard let id = self.ids[node]?.current else {
+                guard let id = self.ids[node] else {
                     throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
                 }
                 let currentEdges = self.edges[id] ?? []
@@ -443,14 +441,12 @@ public actor InMemoryStore: KripkeStructureStore {
                     self.ids[node] = nil
                 }
                 self.nodes[$0] = nil
+                self.neighbours[$0] = nil
             }
             self.firstNode = firstNode
             self.lastNode = lastNode
             if let lastNode {
-                guard let lastNodeObj = self.nodes[lastNode] else {
-                    throw StorageError.corruptedStore(message: "Missing id for nodes.")
-                }
-                self.ids[lastNodeObj]?.next = nil
+                self.neighbours[lastNode]?.next = nil
             }
             throw error
         }
@@ -518,7 +514,7 @@ public actor InMemoryStore: KripkeStructureStore {
             guard let id = nextId else {
                 break
             }
-            guard let node = self.nodes[id], let linkedList = self.ids[node] else {
+            guard let node = self.nodes[id], let linkedList = self.neighbours[id] else {
                 throw StorageError.corruptedStore(message: "Missing node at ID \(id)")
             }
             nodes.append(node)
@@ -538,38 +534,47 @@ public actor InMemoryStore: KripkeStructureStore {
         self.lastNode = nil
         self.ids.removeAll()
         self.initialNodes.removeAll()
+        self.neighbours.removeAll()
     }
 
     /// Synchronous implementation of adding nodes.
     @inlinable
     func performGetOrAddNode(node: Node) throws(StorageError) -> UUID {
-        if let id = self.ids[node] {
-            return id.current
+        guard let id = self.ids[node] else {
+            return try self.performAddNode(node: node)
         }
-        return try self.performAddNode(node: node)
+        return id
     }
 
     /// Synchronous implementation of adding nodes.
     @inlinable
     func performAddNode(node: Node) throws(StorageError) -> UUID {
+        let previousNode = self.lastNode
+        let previousLinks: NodeLinkedList?
+        if let previousNode {
+            guard self.nodes[previousNode] != nil,
+                let links = self.neighbours[previousNode], links.next == nil
+            else {
+                throw StorageError.corruptedStore(message: "Last node does not exist in storage.")
+            }
+            previousLinks = links
+        } else {
+            guard self.firstNode == nil, self.nodes.isEmpty, self.ids.isEmpty, self.neighbours.isEmpty else {
+                throw StorageError.corruptedStore(message: "Store node links are inconsistent.")
+            }
+            previousLinks = nil
+        }
         let id = UUID()
-        let previousNode: UUID?
-        if self.firstNode != nil {
-            previousNode = self.lastNode
+        if let previousNode, let previousLinks {
+            self.neighbours[previousNode] = NodeLinkedList(previous: previousLinks.previous, next: id)
         } else {
             self.firstNode = id
-            previousNode = nil
-        }
-        if let lastNode = self.lastNode {
-            guard let node = self.nodes[lastNode] else {
-                throw StorageError.invalidInput(message: "Last node does not exist in storage.")
-            }
-            self.ids[node]?.next = id
         }
         self.lastNode = id
-        let nodeLinkedList = NodeLinkedList(current: id, previous: previousNode, next: nil)
+        let nodeLinkedList = NodeLinkedList(previous: previousNode, next: nil)
         self.nodes[id] = node
-        self.ids[node] = nodeLinkedList
+        self.ids[node] = id
+        self.neighbours[id] = nodeLinkedList
         return id
     }
 
@@ -585,21 +590,20 @@ public actor InMemoryStore: KripkeStructureStore {
         let previousNode = self.lastNode
         let previousLinks: NodeLinkedList?
         if let previousNode {
-            guard let previousValue = self.nodes[previousNode], let links = self.ids[previousValue],
-                links.current == previousNode, links.next == nil
+            guard self.nodes[previousNode] != nil,
+                let links = self.neighbours[previousNode], links.next == nil
             else {
                 throw StorageError.corruptedStore(message: "Last node does not exist in storage.")
             }
             previousLinks = links
         } else {
-            guard self.firstNode == nil, self.nodes.isEmpty, self.ids.isEmpty else {
+            guard self.firstNode == nil, self.nodes.isEmpty, self.ids.isEmpty, self.neighbours.isEmpty else {
                 throw StorageError.corruptedStore(message: "Store node links are inconsistent.")
             }
             previousLinks = nil
         }
-        if let previousNode, let previousLinks, let previousValue = self.nodes[previousNode] {
-            self.ids[previousValue] = NodeLinkedList(
-                current: previousLinks.current,
+        if let previousNode, let previousLinks {
+            self.neighbours[previousNode] = NodeLinkedList(
                 previous: previousLinks.previous,
                 next: id
             )
@@ -608,7 +612,8 @@ public actor InMemoryStore: KripkeStructureStore {
         }
         self.lastNode = id
         self.nodes[id] = node
-        self.ids[node] = NodeLinkedList(current: id, previous: previousNode, next: nil)
+        self.ids[node] = id
+        self.neighbours[id] = NodeLinkedList(previous: previousNode, next: nil)
         return id
     }
 
@@ -660,8 +665,6 @@ extension StoreCursor {
 /// A linked list representation of nodes using UUIDs.
 @usableFromInline
 struct NodeLinkedList {
-    /// The current node's UUID.
-    @usableFromInline var current: UUID
 
     /// The previous node's UUID, if any.
     @usableFromInline var previous: UUID?
@@ -671,8 +674,7 @@ struct NodeLinkedList {
 
     /// Initialize a linked list node with the given current, previous, and next UUIDs.
     @inlinable
-    init(current: UUID, previous: UUID?, next: UUID?) {
-        self.current = current
+    init(previous: UUID?, next: UUID?) {
         self.previous = previous
         self.next = next
     }
