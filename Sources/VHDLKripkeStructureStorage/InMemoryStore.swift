@@ -275,6 +275,18 @@ public actor InMemoryStore: KripkeStructureStore {
         return ids
     }
 
+    /// Retrieve the number of edges for a given node.
+    @inlinable
+    public func edgeCount(node: UUID) async throws(StorageError) -> Int {
+        self.edges[node]?.count ?? 0
+    }
+
+    /// Retrieve the number of edges for the given nodes.
+    @inlinable
+    public func edgeCount(nodes: [UUID]) async throws(StorageError) -> [Int] {
+        nodes.map { self.edges[$0]?.count ?? 0 }
+    }
+
     // swiftlint:enable function_body_length
 
     /// Get all edges for a node.

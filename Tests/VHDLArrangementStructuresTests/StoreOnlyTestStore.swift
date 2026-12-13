@@ -47,6 +47,18 @@ struct StoreOnlyTestStore: KripkeStructureStore {
         }
     }
 
+    /// Retrieve the number of edges for a given node.
+    func edgeCount(node: UUID) async throws -> Int {
+        try self.read()
+        return try await self.backing.edgeCount(node: node)
+    }
+
+    /// Retrieve the number of edges for the given nodes.
+    func edgeCount(nodes: [UUID]) async throws -> [Int] {
+        try self.read()
+        return try await self.backing.edgeCount(nodes: nodes)
+    }
+
     /// Forward point adjacency reads.
     func edges(node: UUID) async throws -> [Edge] {
         try self.read()

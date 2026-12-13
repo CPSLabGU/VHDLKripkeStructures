@@ -79,6 +79,22 @@ public protocol KripkeStructureStore: Sendable {
     /// - SeeAlso: ``Node``, ``Edge``.
     func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws -> [UUID]
 
+    /// Retrieve the number of edges for a given node.
+    ///
+    /// - Parameter node: The UUID of the node to retrieve the edge count for.
+    /// - Returns: The number of edges for the specified node.
+    /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Edge``.
+    func edgeCount(node: UUID) async throws -> Int
+
+    /// Retrieve the number of edges for the given nodes.
+    ///
+    /// - Parameter nodes: The UUIDs of the nodes to retrieve the edge count for.
+    /// - Returns: One edge count per input node, in input order.
+    /// - Throws: An error if the operation fails.
+    /// - SeeAlso: ``Edge``.
+    func edgeCount(nodes: [UUID]) async throws -> [Int]
+
     /// Retrieve all edges for a given node.
     ///
     /// - Parameter node: The UUID of the node to retrieve edges for.

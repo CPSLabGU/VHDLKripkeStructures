@@ -19,6 +19,16 @@ extension SQLiteStore {
         get throws { try self.count("SELECT COUNT(*) FROM nodes WHERE initial = 1") }
     }
 
+    /// Retrieve the number of edges for a given node.
+    public func edgeCount(node: UUID) throws -> Int {
+        try self.count("SELECT COUNT(*) FROM edges WHERE source = '\(node.uuidString)'")
+    }
+
+    /// Retrieve the number of edges for the given nodes.
+    public func edgeCount(nodes: [UUID]) throws -> [Int] {
+        try nodes.map { try self.edgeCount(node: $0) }
+    }
+
     /// Read a count from a query that yields one row.
     private func count(_ query: String) throws -> Int {
         let database = try self.database

@@ -221,6 +221,27 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(Set(try await store.edges(node: ids[0])) == Set(edgeLists[0]))
     }
 
+    /// Verify point and batch edge counts include distinct edges and preserve source order.
+    @Test("Point and batch edge counts match each source.", arguments: StoreBackend.allCases)
+    fileprivate func testEdgeCounts(backend: StoreBackend) async throws {
+        let store = try await backend.makeStore()
+        let first = try makeNode(1)
+        let second = try makeNode(2)
+        let isolated = try makeNode(3)
+        let sharedTarget = try makeNode(4)
+        let ids = try await store.addNodes(nodes: [first, second, isolated])
+        let repeatedEdge = makeEdge(target: sharedTarget)
+        let firstEdges = [repeatedEdge, repeatedEdge, makeEdge(target: second, cost: 2)]
+        let secondEdges = [makeEdge(target: sharedTarget, cost: 3)]
+
+        _ = try await store.addEdges(nodes: [ids[0], ids[1]], edges: [firstEdges, secondEdges])
+
+        #expect(try await store.edgeCount(node: ids[0]) == 2)
+        #expect(try await store.edgeCount(node: ids[2]) == 0)
+        #expect(try await store.edgeCount(nodes: [ids[1], ids[2], ids[0], ids[1]]) == [1, 0, 2, 1])
+        #expect(try await store.edgeCount(nodes: []).isEmpty)
+    }
+
     /// Verify single-source insertion registers targets and returns one ID per input edge.
     @Test("Edge insertion registers targets and preserves input ID order.", arguments: StoreBackend.allCases)
     fileprivate func testEdgeTargetIDs(backend: StoreBackend) async throws {
