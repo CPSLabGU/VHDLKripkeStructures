@@ -49,6 +49,23 @@ extension SQLiteStore {
         )
     }
 
+    /// Read node IDs in insertion order after `sequence` without decoding payloads.
+    package func nodeIDs(after sequence: Int64, limit: Int) throws -> (ids: [UUID], last: Int64) {
+        let database = try self.database
+        return try database.statement(
+            "SELECT sequence, id FROM nodes WHERE sequence > ? ORDER BY sequence LIMIT ?",
+            [.integer(sequence), .integer(Int64(limit))]
+        ) { statement in
+            var ids: [UUID] = []
+            var last = sequence
+            while try database.next(statement) {
+                last = sqlite3_column_int64(statement, 0)
+                ids.append(try database.uuid(statement, column: 1))
+            }
+            return (ids, last)
+        }
+    }
+
     /// Read initial nodes in insertion order.
     public func initialNodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<NodeView> {
         let page = try self.readPage(after: cursor, limit: limit, initial: true)

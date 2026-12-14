@@ -10,13 +10,13 @@ extension StoreJobProcessor {
             self.progress.phase("No Metal device available; falling back to CPU.")
             return false
         }
-        self.progress.phase("Reading component node IDs for GPU tables...")
+        self.progress.phase("Preparing GPU tables...")
         guard
             var input = try await StoreGPUInput.prepare(
                 arrangement: self.arrangement,
                 components: self.components,
-                progress: { encoded, total in
-                    await self.reportGPUPreparation(encoded: encoded, total: total)
+                progress: { stage, done, total in
+                    await self.reportGPUPreparation(stage: stage, done: done, total: total)
                 }
             )
         else {

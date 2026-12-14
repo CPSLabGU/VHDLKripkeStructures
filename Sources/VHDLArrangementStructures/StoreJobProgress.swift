@@ -43,14 +43,12 @@ struct StoreJobProgress {
         FileHandle.standardOutput.write(Data(line.utf8))
     }
 
-    /// Print how many component nodes have been encoded for the GPU, throttled like `report`.
-    mutating func reportPreparation(encoded: Int, total: Int) {
+    /// Print progress for a GPU preparation stage, throttled like `report`.
+    mutating func reportPreparation(stage: String, done: Int, total: Int) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard encoded == 0 || encoded == total || now - self.lastUpdate >= 0.1 else { return }
+        guard done == 0 || done == total || now - self.lastUpdate >= 0.1 else { return }
         self.lastUpdate = now
-        let line =
-            "\rPreparing GPU tables: \(encoded)/\(total) component nodes encoded\u{1B}[K"
-            + (encoded == total ? "\n" : "")
+        let line = "\r\(stage): \(done)/\(total)\u{1B}[K" + (done == total ? "\n" : "")
         FileHandle.standardOutput.write(Data(line.utf8))
     }
 

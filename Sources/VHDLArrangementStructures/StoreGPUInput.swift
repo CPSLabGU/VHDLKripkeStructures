@@ -113,7 +113,7 @@ struct StoreGPUInput: Sendable {
     static func prepare(
         arrangement: Arrangement,
         components: [LLFSMInstance: any KripkeStructureStore],
-        progress: @Sendable (_ encoded: Int, _ total: Int) async -> Void = { _, _ in }
+        progress: @Sendable (_ stage: String, _ done: Int, _ total: Int) async -> Void = { _, _, _ in }
     ) async throws -> Self? {
         let instances = arrangement.allInstances.sorted { $0.name < $1.name }
         let globals = arrangement.globalVariables.sorted()
@@ -121,11 +121,25 @@ struct StoreGPUInput: Sendable {
         var result = Self(instances: instances)
         result.globalCount = globals.count
         var totalBits = 0
+        var expected = 0
         for instance in instances {
             guard let store = components[instance] else {
                 throw StorageError.invalidInput(message: "A component store is missing.")
             }
-            let (ids, indices) = try await Self.componentIDs(in: store)
+            expected += try await store.nodeCount
+        }
+        var read = 0
+        await progress("Reading component node IDs", read, expected)
+        for instance in instances {
+            guard let store = components[instance] else {
+                throw StorageError.invalidInput(message: "A component store is missing.")
+            }
+            let (ids, indices) = try await Self.componentIDs(
+                in: store,
+                read: &read,
+                total: expected,
+                progress: progress
+            )
             guard !ids.isEmpty else { return nil }
             let bits = max(1, UInt64.bitWidth - UInt64(ids.count - 1).leadingZeroBitCount)
             guard totalBits + bits <= UInt64.bitWidth else { return nil }
@@ -138,7 +152,7 @@ struct StoreGPUInput: Sendable {
         var context = StoreGPUEncodingContext(arrangement: arrangement, globals: globals)
         let total = result.nodeIDs.reduce(0) { $0 + $1.count }
         var encoded = 0
-        await progress(encoded, total)
+        await progress("Encoding component nodes", encoded, total)
         for (index, instance) in instances.enumerated() {
             guard let store = components[instance] else {
                 throw StorageError.invalidInput(message: "A component store is missing.")
@@ -160,23 +174,44 @@ struct StoreGPUInput: Sendable {
 
     /// Read stable IDs for one component store and assign packed local indices.
     private static func componentIDs(
-        in store: any KripkeStructureStore
+        in store: any KripkeStructureStore,
+        read: inout Int,
+        total: Int,
+        progress: @Sendable (_ stage: String, _ done: Int, _ total: Int) async -> Void
     ) async throws -> (ids: [UUID], indices: [UUID: UInt32]) {
         var ids: [UUID] = []
         var indices: [UUID: UInt32] = [:]
-        var cursor: StoreCursor?
-        repeat {
-            try Task.checkCancellation()
-            let page = try await store.nodes(after: cursor, limit: 1024)
-            for view in page.items {
-                guard indices[view.id] == nil, ids.count < Int(UInt32.max) else {
+        func append(_ pageIDs: [UUID]) throws {
+            for id in pageIDs {
+                guard indices[id] == nil, ids.count < Int(UInt32.max) else {
                     throw StorageError.corruptedStore(
                         message: "Missing, repeated, or excessive component IDs."
                     )
                 }
-                indices[view.id] = UInt32(ids.count)
-                ids.append(view.id)
+                indices[id] = UInt32(ids.count)
+                ids.append(id)
             }
+        }
+        if let sqlite = store as? SQLiteStore {
+            var sequence: Int64 = 0
+            while true {
+                try Task.checkCancellation()
+                let page = try await sqlite.nodeIDs(after: sequence, limit: 16384)
+                guard !page.ids.isEmpty else { break }
+                try append(page.ids)
+                sequence = page.last
+                read += page.ids.count
+                await progress("Reading component node IDs", read, total)
+            }
+            return (ids, indices)
+        }
+        var cursor: StoreCursor?
+        repeat {
+            try Task.checkCancellation()
+            let page = try await store.nodes(after: cursor, limit: 1024)
+            try append(page.items.map(\.id))
+            read += page.items.count
+            await progress("Reading component node IDs", read, total)
             cursor = page.nextCursor
         } while cursor != nil
         return (ids, indices)
@@ -202,7 +237,7 @@ struct StoreGPUInput: Sendable {
         context: inout StoreGPUEncodingContext,
         encoded: inout Int,
         total: Int,
-        progress: @Sendable (_ encoded: Int, _ total: Int) async -> Void
+        progress: @Sendable (_ stage: String, _ done: Int, _ total: Int) async -> Void
     ) async throws -> Bool {
         let base = self.edgeStarts.count
         guard base <= Int(UInt32.max) else { return false }
@@ -251,7 +286,7 @@ struct StoreGPUInput: Sendable {
                 )
             }
             encoded += end - start
-            await progress(encoded, total)
+            await progress("Encoding component nodes", encoded, total)
             start = end
         }
         return true
