@@ -9,6 +9,23 @@ import VHDLMachines
 @Suite
 struct StoreProcessorGPUInputTests {
 
+    /// Verify estimates for known and evolving totals.
+    @Test("Progress estimates handle unknown rates and changing totals.")
+    func testProgressEstimates() {
+        let estimate = ProgressEstimate(now: 10, count: 0)
+        #expect(estimate.description(done: 0, total: 100, now: 10) == "0.0%, ETA: --")
+        #expect(estimate.description(done: 25, total: 100, now: 20) == "25.0%, ETA: 30s")
+        #expect(estimate.description(done: 50, total: 100, now: 80) == "50.0%, ETA: 1m 10s")
+        #expect(estimate.description(done: 100, total: 100, now: 80) == "100.0%, ETA: 0s")
+        #expect(estimate.description(done: 0, total: 0, now: 10) == "100.0%, ETA: 0s")
+        #expect(
+            estimate.description(done: 25, total: 100, now: 20, totalIsFinal: false)
+                == "25.0% of discovered, ETA: --"
+        )
+        let resumed = ProgressEstimate(now: 20, count: 25)
+        #expect(resumed.description(done: 50, total: 100, now: 30) == "50.0%, ETA: 20s")
+    }
+
     /// Create a component graph whose initial state's outgoing edges disagree on cost.
     private func inconsistentCostStructure() throws -> KripkeStructure {
         let structure = KripkeStructure.pingPong
