@@ -63,17 +63,72 @@ struct ProgressEstimate {
     }
 }
 
+/// Why GPU output is being written to the destination store.
+enum StoreGPUWriteReason: Equatable, Sendable {
+    /// Allocated GPU buffers reached the working-set threshold.
+    case memoryPressure
+    /// Output could not be retained within the cache or buffer allocation limits.
+    case cacheLimit
+    /// Exploration completed and the remaining cached output is being written.
+    case final
+
+    /// Explain the cause and whether traversal has more work.
+    func description(pending: Int) -> String {
+        switch self {
+        case .final:
+            return "Exploration complete; writing remaining cached GPU output."
+        case .memoryPressure, .cacheLimit:
+            let reason =
+                self == .memoryPressure
+                ? "GPU memory pressure" : "GPU output cache limit or allocation failure"
+            let next =
+                pending > 0
+                ? "Exploration will resume afterward (\(ProgressOutput.number(pending)) nodes pending)."
+                : "No nodes are currently pending; exploration will finish after this write."
+            return "\(reason); writing GPU output. \(next)"
+        }
+    }
+}
+
+/// Tracks one fixed-size GPU output write, independently of exploration.
+struct StoreWriteProgress {
+    /// Number of source adjacency lists in this write.
+    let total: Int
+    /// Number of source adjacency lists committed so far.
+    private(set) var written = 0
+    /// Rate estimate scoped to this write.
+    private let estimate: ProgressEstimate
+
+    /// Start estimating before the first batch is written.
+    init(total: Int, now: TimeInterval) {
+        self.total = total
+        self.estimate = ProgressEstimate(now: now, count: 0)
+    }
+
+    /// Count a committed batch.
+    mutating func record(sources: Int) {
+        precondition(sources >= 0 && sources <= self.total - self.written)
+        self.written += sources
+    }
+
+    /// Format progress and the ETA for the current write only.
+    func description(now: TimeInterval, date: Date = Date()) -> String {
+        let estimate = self.estimate.description(done: self.written, total: self.total, now: now)
+        let text = "Nodes written: \(ProgressOutput.number(self.written))/\(ProgressOutput.number(self.total)) "
+            + "(\(estimate))"
+        return ProgressOutput.message(text, date: date)
+    }
+}
+
 /// Throttles traversal progress output and tracks short-term queue deltas.
 @usableFromInline
 struct StoreJobProgress {
     /// Most recent processed count, including updates suppressed by throttling.
     private(set) var processedCount = 0
-    /// Number of source nodes written to the output store, when writes are tracked separately.
-    private var writtenCount: Int?
     private var preparationStage: String?
     private var preparationEstimate: ProgressEstimate?
-    private var writeEstimate: ProgressEstimate?
-    private var writeTotalIsFinal = false
+    /// Current write, independent of any previous write phases.
+    private var writeProgress: StoreWriteProgress?
     /// Recent changes in queued and in-flight work.
     private var deltas = JobDeltaStore()
     /// Most recent update time.
@@ -101,28 +156,12 @@ struct StoreJobProgress {
         self.deltaTotal += delta
         self.deltaCount += 1
         self.lastPending = totalPending
-        var writtenText = ""
-        if let written = self.writtenCount {
-            let total = processed + totalPending
-            writtenText =
-                " | Nodes written: \(ProgressOutput.number(written))/\(ProgressOutput.number(total))"
-            if let estimate = self.writeEstimate {
-                let description = estimate.description(
-                    done: written,
-                    total: total,
-                    now: now,
-                    totalIsFinal: self.writeTotalIsFinal
-                )
-                writtenText += " (\(description))"
-            }
-        }
         let text =
             "Jobs left: \(ProgressOutput.number(totalPending)) "
             + "| Jobs in progress: \(ProgressOutput.number(inFlight)) "
             + "| Jobs processed: \(ProgressOutput.number(processed)) "
             + "| Average job delta: \(ProgressOutput.number(self.deltaTotal / self.deltaCount)) "
             + "| Job delta (last second): \(ProgressOutput.number(self.deltas.average))"
-            + writtenText
         let line = "\r\(ProgressOutput.message(text))\u{1B}[K"
         FileHandle.standardOutput.write(Data(line.utf8))
     }
@@ -147,21 +186,31 @@ struct StoreJobProgress {
         FileHandle.standardOutput.write(Data("\n\(ProgressOutput.message(message))\n".utf8))
     }
 
-    /// Record sources written to the output store and print the updated counts.
-    mutating func reportWritten(sources: Int, pending: Int, processed: Int) {
-        let previous = self.writtenCount ?? 0
-        let totalIsFinal = pending == 0
-        if self.writeEstimate == nil || (totalIsFinal && !self.writeTotalIsFinal) {
-            self.writeEstimate = ProgressEstimate(now: ProcessInfo.processInfo.systemUptime, count: previous)
+    /// Begin a known-size write before its first batch, so its ETA excludes exploration time.
+    mutating func beginWrite(reason: StoreGPUWriteReason, total: Int, pending: Int, processed: Int) {
+        self.processedCount = processed
+        self.phase(reason.description(pending: pending))
+        self.writeProgress = StoreWriteProgress(total: total, now: ProcessInfo.processInfo.systemUptime)
+        self.lastUpdate = -Double.infinity
+        self.reportWritten(sources: 0)
+    }
+
+    /// Record sources written during this flush, keeping its progress line short.
+    mutating func reportWritten(sources: Int) {
+        guard var progress = self.writeProgress else {
+            preconditionFailure("A GPU write must be started before reporting progress.")
         }
-        self.writeTotalIsFinal = totalIsFinal
-        self.writtenCount = previous + sources
-        self.report(
-            pending: pending,
-            inFlight: 0,
-            processed: processed,
-            force: totalIsFinal && previous + sources >= processed
-        )
+        progress.record(sources: sources)
+        self.writeProgress = progress
+        let now = ProcessInfo.processInfo.systemUptime
+        guard progress.written == progress.total || now - self.lastUpdate >= 0.1 else { return }
+        self.lastUpdate = now
+        let line = "\r\u{1B}[K\(progress.description(now: now))"
+        FileHandle.standardOutput.write(Data(line.utf8))
+        if progress.written == progress.total {
+            self.writeProgress = nil
+            self.finish()
+        }
     }
 
     /// Finish the progress line before subsequent output.

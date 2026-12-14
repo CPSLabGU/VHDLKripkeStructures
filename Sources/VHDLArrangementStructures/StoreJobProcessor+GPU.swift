@@ -44,12 +44,16 @@ extension StoreJobProcessor {
         try await expander.exploreStreaming(
             initialKeys: keys,
             isolation: self,
-            progress: { pending, processed in
-                self.reportGPUProgress(pending: pending, processed: processed)
+            progress: { self.reportGPUProgress(pending: $0, processed: $1) },
+            beginWrite: { reason, total, pending, processed in
+                self.progress.beginWrite(reason: reason, total: total, pending: pending, processed: processed)
+            },
+            resumeExploration: { pending, processed in
+                self.progress.report(pending: pending, inFlight: 0, processed: processed, force: true)
             },
             sink: { batch in
                 try await sink.write(batch)
-                self.reportGPUWrite(batch)
+                self.progress.reportWritten(sources: batch.sources.count)
             }
         )
         return true

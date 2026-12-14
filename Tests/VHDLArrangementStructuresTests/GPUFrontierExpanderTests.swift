@@ -108,26 +108,51 @@ struct GPUFrontierExpanderTests {  // swiftlint:disable:this type_body_length
         var batches = 0
         var spilledBeforeCompletion = false
         var lastProcessed = 0
+        var writeReasons: [StoreGPUWriteReason] = []
+        var phaseTotal: Int?
+        var spilledPhaseWithPending = false
+        var phaseWritten = 0
+        var resumptions = 0
         try await expander.exploreStreaming(
             initialKeys: keys,
             isolation: MainActor.shared,
             outputCacheBudget: cacheBudget,
             progress: { _, processed in lastProcessed = processed },
+            beginWrite: { reason, total, pending, _ in
+                if let phaseTotal { #expect(phaseWritten == phaseTotal) }
+                writeReasons.append(reason)
+                spilledPhaseWithPending = spilledPhaseWithPending || (reason == .cacheLimit && pending > 0)
+                phaseTotal = total
+                phaseWritten = 0
+            },
+            resumeExploration: { pending, _ in
+                #expect(pending > 0)
+                #expect(phaseWritten == phaseTotal)
+                #expect(writeReasons.last != .final)
+                resumptions += 1
+            },
             sink: { batch in
                 batches += 1
+                phaseWritten += batch.sources.count
                 spilledBeforeCompletion = spilledBeforeCompletion || batch.pendingCount > 0
                 #expect(batch.sources.count <= 4096)
                 #expect(batch.targets.count <= 32768)
                 try await sink.write(batch)
             }
         )
+        #expect(phaseWritten == phaseTotal)
         #expect(lastProcessed > 0)
         if cacheBudget == 8 {
             #expect(batches > 1)
             #expect(spilledBeforeCompletion)
+            #expect(spilledPhaseWithPending)
+            #expect(resumptions > 0)
         } else {
             #expect(batches == 1)
             #expect(!spilledBeforeCompletion)
+            #expect(writeReasons.count == 1)
+            #expect(writeReasons.first == .final)
+            #expect(resumptions == 0)
         }
         for node in initial {
             let combined = Node(

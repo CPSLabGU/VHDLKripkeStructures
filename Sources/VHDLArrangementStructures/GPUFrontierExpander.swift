@@ -1083,6 +1083,8 @@ final class GPUFrontierExpander {
         outputCacheBudget: Int? = nil,
         cpuFrontierLimit: Int = 1024,
         progress: (Int, Int) async -> Void = { _, _ in },
+        beginWrite: (StoreGPUWriteReason, Int, Int, Int) async -> Void = { _, _, _, _ in },
+        resumeExploration: (Int, Int) async -> Void = { _, _ in },
         sink: (StoreBatch) async throws -> Void
     ) async throws {  // swiftlint:disable:this cyclomatic_complexity
         if let outputCacheBudget, outputCacheBudget < 0 {
@@ -1132,8 +1134,10 @@ final class GPUFrontierExpander {
             sourceCount: Int,
             countPointer: UnsafeMutablePointer<UInt32>,
             targetPointer: UnsafeMutablePointer<UInt32>,
+            reason: StoreGPUWriteReason,
             isolation: isolated (any Actor)? = #isolation
         ) async throws {
+            await beginWrite(reason, sourceCount, self.nodeCount - explored, explored)
             var sourceOffset = 0
             var targetOffset = 0
             while sourceOffset < sourceCount {
@@ -1165,15 +1169,20 @@ final class GPUFrontierExpander {
                 sourceOffset = end
                 targetOffset += edges
             }
+            let pending = self.nodeCount - explored
+            if reason != .final && pending > 0 {
+                await resumeExploration(pending, explored)
+            }
         }
 
-        func flush(isolation: isolated (any Actor)? = #isolation) async throws {
+        func flush(reason: StoreGPUWriteReason, isolation: isolated (any Actor)? = #isolation) async throws {
             guard cachedSources > 0, let counts = cachedCounts, let targets = cachedTargets else { return }
             try await dump(
                 firstSource: firstCachedSource,
                 sourceCount: cachedSources,
                 countPointer: counts.contents().bindMemory(to: UInt32.self, capacity: cachedSources),
                 targetPointer: targets.contents().bindMemory(to: UInt32.self, capacity: cachedEdges),
+                reason: reason,
                 isolation: isolation
             )
             cachedSources = 0
@@ -1241,7 +1250,7 @@ final class GPUFrontierExpander {
                 if chunk < 1024 { self.statistics.smallSteps += 1 }
                 if chunk > chunkCapacity {
                     if self.device.currentAllocatedSize >= workingLimit {
-                        try await flush(isolation: isolation)
+                        try await flush(reason: .memoryPressure, isolation: isolation)
                     }
                     chunkCapacity = min(chunkLimit, max(chunk, chunkCapacity * 2))
                     scratch = self.makeBuffer(length: chunkCapacity * instanceCount * self.maxEdges * 4)
@@ -1309,7 +1318,7 @@ final class GPUFrontierExpander {
                         )
                     }
                     if self.device.currentAllocatedSize >= workingLimit {
-                        try await flush(isolation: isolation)
+                        try await flush(reason: .memoryPressure, isolation: isolation)
                     }
                     self.ensureCapacity(additional: cumulative)
                     if onCPU, cumulative <= cpuCandidateLimit {
@@ -1356,7 +1365,7 @@ final class GPUFrontierExpander {
                     let dst = self.candDst.contents().bindMemory(to: UInt32.self, capacity: cumulative)
                     explored = processed + end
                     if !reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative) {
-                        try await flush(isolation: isolation)
+                        try await flush(reason: .cacheLimit, isolation: isolation)
                     }
                     if reserve(sources: cachedSources + end - start, targets: cachedEdges + cumulative),
                         let cachedCounts, let cachedTargets
@@ -1372,6 +1381,7 @@ final class GPUFrontierExpander {
                             sourceCount: end - start,
                             countPointer: total + start,
                             targetPointer: dst,
+                            reason: .cacheLimit,
                             isolation: isolation
                         )
                     }
@@ -1384,9 +1394,8 @@ final class GPUFrontierExpander {
         FileHandle.standardOutput.write(Data("\n".utf8))
         ProgressOutput.log("Completely explored Kripke structures in \(exploreTime).")
         ProgressOutput.log("\(self.statistics)")
-        ProgressOutput.log("Flushing buffers. This may take some time.")
         let elapsedTime = try await clock.measure {
-            try await flush(isolation: isolation)
+            try await flush(reason: .final, isolation: isolation)
         }
         ProgressOutput.log("Finished flushing buffers in \(elapsedTime).")
     }

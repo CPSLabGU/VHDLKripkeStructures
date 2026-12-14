@@ -26,6 +26,39 @@ struct StoreProcessorGPUInputTests {
         #expect(resumed.description(done: 50, total: 100, now: 30) == "50.0%, ETA: 20s")
     }
 
+    /// Estimate each fixed-size write independently and distinguish flush reasons.
+    @Test("GPU write progress estimates the current flush and explains what happens next.")
+    func testWriteProgress() {
+        let date = Date(timeIntervalSince1970: 0)
+        var progress = StoreWriteProgress(total: 100, now: 10)
+        #expect(
+            progress.description(now: 10, date: date)
+                == ProgressOutput.message("Nodes written: 0/100 (0.0%, ETA: --)", date: date)
+        )
+        progress.record(sources: 25)
+        #expect(
+            progress.description(now: 20, date: date)
+                == ProgressOutput.message("Nodes written: 25/100 (25.0%, ETA: 30s)", date: date)
+        )
+        progress.record(sources: 75)
+        #expect(
+            progress.description(now: 30, date: date)
+                == ProgressOutput.message("Nodes written: 100/100 (100.0%, ETA: 0s)", date: date)
+        )
+
+        let next = StoreWriteProgress(total: 50, now: 100)
+        #expect(
+            next.description(now: 100, date: date)
+                == ProgressOutput.message("Nodes written: 0/50 (0.0%, ETA: --)", date: date)
+        )
+        #expect(StoreGPUWriteReason.memoryPressure.description(pending: 992).contains("memory pressure"))
+        #expect(StoreGPUWriteReason.memoryPressure.description(pending: 992).contains("resume"))
+        #expect(
+            StoreGPUWriteReason.cacheLimit.description(pending: 0).contains("No nodes are currently pending")
+        )
+        #expect(StoreGPUWriteReason.final.description(pending: 0).contains("Exploration complete"))
+    }
+
     /// Create a component graph whose initial state's outgoing edges disagree on cost.
     private func inconsistentCostStructure() throws -> KripkeStructure {
         let structure = KripkeStructure.pingPong

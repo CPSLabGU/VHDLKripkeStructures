@@ -73,6 +73,8 @@ buffer limits, or allocations require it. The default budget leaves a quarter of
 working set as headroom for traversal growth. Remaining output is dumped after exploration completes.
 The dump decodes complete source lists in bounded batches rather than creating a whole CPU graph.
 Unsupported GPU preparation falls back to store-based CPU folding.
+Write progress identifies why cached output is being written and whether exploration will resume.
+Its count and ETA apply to the current write phase, not to the total graph or later exploration.
 
 Component stores must stay immutable and must not share physical storage with the output, even through
 different SQLite connections or wrappers. The output requires exclusive access and is reset before

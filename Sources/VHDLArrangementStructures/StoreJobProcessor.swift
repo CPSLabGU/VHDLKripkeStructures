@@ -261,15 +261,6 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
         self.progress.reportPreparation(stage: stage, done: done, total: total)
     }
 
-    /// Report GPU output persisted to the store, which can dominate runtime while buffers flush.
-    func reportGPUWrite(_ batch: StoreGPUBatch) {
-        self.progress.reportWritten(
-            sources: batch.sources.count,
-            pending: batch.pendingCount,
-            processed: batch.processedCount
-        )
-    }
-
     /// Page and filter component initial states, retaining only accepted UUIDs.
     private func initialFactors() async throws -> [[UUID]] {
         var factors: [[UUID]] = []
