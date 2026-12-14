@@ -130,7 +130,7 @@ actor JobProcessor<Store: KripkeStructureStore> {
         try await self.store.reset()
         let startState = arrangement.startState
         let globals = arrangement.globalVariables
-        print("Finding reachable initial nodes...")
+        ProgressOutput.log("Finding reachable initial nodes...")
         try? FileHandle.standardOutput.synchronize()
         let scopedNodes = await arrangement.allInstances
             .concurrentMap { instance in
@@ -174,8 +174,8 @@ actor JobProcessor<Store: KripkeStructureStore> {
             initialNodes.insert(Node(node: combinedNode, arrangement: arrangement))
             initialCount += 1
         }
-        print("...Done! Found \(initialCount) initial nodes.")
-        print("Folding Kripke structures together...")
+        ProgressOutput.log("Found \(ProgressOutput.number(initialCount)) initial nodes.")
+        ProgressOutput.log("Folding Kripke structures together...")
         let initialNodeIDs = try await self.store.addNodes(nodes: Array(initialNodes))
         try await self.store.makeInitial(nodes: initialNodeIDs.map(\.id))
         var dispatchedNodes: Set<Node> = []
@@ -196,10 +196,13 @@ actor JobProcessor<Store: KripkeStructureStore> {
             deltas += delta
             numberOfDeltas += 1
             lastJobCount = jobsLeft
-            let line =
-                "\rJobs left: \(jobsLeft) | Jobs in progress: \(inFlight) "
-                + "| Jobs Processed: \(jobsProcessed) | Job Delta Avg: \(deltas / numberOfDeltas) "
-                + "| Job Delta (Last Second): \(jobDeltaStore.average)\u{1B}[K"
+            let text =
+                "Jobs left: \(ProgressOutput.number(jobsLeft)) "
+                + "| Jobs in progress: \(ProgressOutput.number(inFlight)) "
+                + "| Jobs processed: \(ProgressOutput.number(jobsProcessed)) "
+                + "| Average job delta: \(ProgressOutput.number(deltas / numberOfDeltas)) "
+                + "| Job delta (last second): \(ProgressOutput.number(jobDeltaStore.average))"
+            let line = "\r\(ProgressOutput.message(text))\u{1B}[K"
             FileHandle.standardOutput.write(Data(line.utf8))
         }
         try? FileHandle.standardOutput.synchronize()
@@ -220,12 +223,12 @@ actor JobProcessor<Store: KripkeStructureStore> {
             )
             runOnCPU = !expandedOnGPU
             if runOnCPU {
-                print("Falling back to CPU execution as GPU expansion failed.")
+                ProgressOutput.log("GPU expansion failed; falling back to CPU execution.")
             }
         }
         #else
         if engine == .GPU {
-            print("GPU engine not supported, defaulting to CPU!")
+            ProgressOutput.log("GPU engine is not supported; falling back to CPU execution.")
         }
         let runOnCPU = true
         #endif
@@ -273,30 +276,39 @@ actor JobProcessor<Store: KripkeStructureStore> {
         }
         showJobsLeft(force: true)
         FileHandle.standardOutput.write(Data("\n".utf8))
-        print("...Done!")
+        ProgressOutput.log("Finished folding Kripke structures.")
         let structure = try await KripkeStructure(store: self.store, pageSize: 1024)
         let edgeCount = structure.edges.values.reduce(0) { $0 + $1.count }
         let totalNodeCount = kripkeStructures.reduce(0) { $0 + $1.value.nodes.count }
         let reduction = (Double(structure.nodes.count) / Double(totalNodeCount) * 100.0 - 100.0)
-        let nodeReduction = abs(reduction).formatted(.number.precision(.fractionLength(2)))
+        let nodeReduction = abs(reduction)
+            .formatted(
+                .number.locale(Locale(identifier: "en_US")).precision(.fractionLength(2))
+            )
         let nodeIncreased = reduction < 0 ? "Decreased" : "Increased"
         let nodeReductionPrint = reduction < 0 ? "reduction" : "increase"
-        print(
-            "\(nodeIncreased) total nodes from \(totalNodeCount) to \(structure.nodes.count) combined nodes "
+        ProgressOutput.log(
+            "\(nodeIncreased) total nodes from \(ProgressOutput.number(totalNodeCount)) "
+                + "to \(ProgressOutput.number(structure.nodes.count)) combined nodes "
                 + "(\(nodeReduction)% \(nodeReductionPrint))."
         )
         let totalEdgeCount = kripkeStructures.reduce(0) {
             $0 + $1.value.edges.reduce(0) { $0 + $1.value.count }
         }
         let edgeRawReduction = (Double(edgeCount) / Double(totalEdgeCount) * 100.0 - 100.0)
-        let edgeReduction = abs(edgeRawReduction).formatted(.number.precision(.fractionLength(2)))
+        let edgeReduction = abs(edgeRawReduction)
+            .formatted(
+                .number.locale(Locale(identifier: "en_US")).precision(.fractionLength(2))
+            )
         let edgeIncreased = edgeRawReduction < 0 ? "Decreased" : "Increased"
         let edgeReductionPrint = edgeRawReduction < 0 ? "reduction" : "increase"
-        print(
-            "\(edgeIncreased) total edges from \(totalEdgeCount) to \(edgeCount) combined edges "
+        ProgressOutput.log(
+            "\(edgeIncreased) total edges from \(ProgressOutput.number(totalEdgeCount)) "
+                + "to \(ProgressOutput.number(edgeCount)) combined edges "
                 + "(\(edgeReduction)% \(edgeReductionPrint))."
         )
-        print("Cyclomatic complexity: \(edgeCount - structure.nodes.count + 2)")
+        let complexity = edgeCount - structure.nodes.count + 2
+        ProgressOutput.log("Cyclomatic complexity: \(ProgressOutput.number(complexity))")
         return structure
     }
 

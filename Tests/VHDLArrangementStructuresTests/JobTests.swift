@@ -28,6 +28,21 @@ struct JobTests {
         self.job = Job(node: readNode, arrangement: .testArrangement)
     }
 
+    /// Progress output uses grouped numbers and local timestamps.
+    @Test("Progress output uses grouped numbers and local timestamps.")
+    func testProgressOutputFormatting() {
+        #expect(ProgressOutput.number(1_234_567) == "1,234,567")
+        #expect(ProgressOutput.number(-1_234_567) == "-1,234,567")
+        let date = Date(timeIntervalSince1970: 0)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
+        #expect(
+            ProgressOutput.message("Ready", date: date) == "[\(formatter.string(from: date))] Ready"
+        )
+    }
+
     /// The initialiser sets the stored properties.
     @Test("Initialiser sets stored properties.")
     func testInitialiser() {

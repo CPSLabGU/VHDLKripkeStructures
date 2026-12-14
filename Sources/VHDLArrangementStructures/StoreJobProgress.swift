@@ -1,5 +1,30 @@
 import Foundation
 
+/// Formats progress messages and counts for standard output.
+@usableFromInline
+enum ProgressOutput {
+
+    /// Format an integer with grouped digits.
+    @usableFromInline
+    static func number(_ value: Int) -> String {
+        value.formatted(.number.locale(Locale(identifier: "en_US")).grouping(.automatic))
+    }
+
+    /// Prefix a message with the local date and time.
+    @usableFromInline
+    static func message(_ text: String, date: Date = Date()) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = .current
+        let timestamp = formatter.string(from: date)
+        return "[\(timestamp)] \(text)"
+    }
+
+    /// Print a timestamped message.
+    static func log(_ text: String) {
+        print(message(text))
+    }
+}
+
 /// Throttles traversal progress output and tracks short-term queue deltas.
 @usableFromInline
 struct StoreJobProgress {
@@ -34,12 +59,17 @@ struct StoreJobProgress {
         self.deltaTotal += delta
         self.deltaCount += 1
         self.lastPending = totalPending
-        let line =
-            "\rJobs left: \(totalPending) | Jobs in progress: \(inFlight) "
-            + "| Jobs Processed: \(processed) | Job Delta Avg: \(self.deltaTotal / self.deltaCount) "
-            + "| Job Delta (Last Second): \(self.deltas.average)"
-            + (self.writtenCount.map { " | Nodes Written: \($0)/\(processed + totalPending)" } ?? "")
-            + "\u{1B}[K"
+        let text =
+            "Jobs left: \(ProgressOutput.number(totalPending)) "
+            + "| Jobs in progress: \(ProgressOutput.number(inFlight)) "
+            + "| Jobs processed: \(ProgressOutput.number(processed)) "
+            + "| Average job delta: \(ProgressOutput.number(self.deltaTotal / self.deltaCount)) "
+            + "| Job delta (last second): \(ProgressOutput.number(self.deltas.average))"
+            + (self.writtenCount.map {
+                " | Nodes written: \(ProgressOutput.number($0))/"
+                    + "\(ProgressOutput.number(processed + totalPending))"
+            } ?? "")
+        let line = "\r\(ProgressOutput.message(text))\u{1B}[K"
         FileHandle.standardOutput.write(Data(line.utf8))
     }
 
@@ -48,13 +78,14 @@ struct StoreJobProgress {
         let now = ProcessInfo.processInfo.systemUptime
         guard done == 0 || done == total || now - self.lastUpdate >= 0.1 else { return }
         self.lastUpdate = now
-        let line = "\r\(stage): \(done)/\(total)\u{1B}[K" + (done == total ? "\n" : "")
+        let text = "\(stage): \(ProgressOutput.number(done))/\(ProgressOutput.number(total))"
+        let line = "\r\(ProgressOutput.message(text))\u{1B}[K" + (done == total ? "\n" : "")
         FileHandle.standardOutput.write(Data(line.utf8))
     }
 
     /// Print a message on its own line, leaving any in-place progress line intact.
     func phase(_ message: String) {
-        FileHandle.standardOutput.write(Data("\n\(message)\n".utf8))
+        FileHandle.standardOutput.write(Data("\n\(ProgressOutput.message(message))\n".utf8))
     }
 
     /// Record sources written to the output store and print the updated counts.

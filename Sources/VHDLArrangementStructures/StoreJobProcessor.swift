@@ -226,7 +226,7 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
                 pending.append(PendingJob(outputID: id, componentIDs: ids))
             }
         }
-        print("Folding Kripke structures together...")
+        ProgressOutput.log("Folding Kripke structures together...")
         self.progress.report(pending: pending.count, inFlight: 0, processed: 0, force: true)
         #if canImport(Metal)
         if engine != .CPU, try await self.expandGPU(pending: pending) {
@@ -237,13 +237,14 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
                 force: true
             )
             self.progress.finish()
-            print("...Done!")
+            ProgressOutput.log("Finished folding Kripke structures.")
             let nodesCount = try await self.output.nodeCount
             let edgesCount = try await self.output.edgeCount
-            print("Number of nodes: \(nodesCount)")
-            print("Number of edges: \(edgesCount)")
-            print("Number of initial nodes: \(try await self.output.initialNodeCount)")
-            print("Cyclomatic complexity: \(edgesCount - nodesCount + 2)")
+            ProgressOutput.log("Number of nodes: \(ProgressOutput.number(nodesCount))")
+            ProgressOutput.log("Number of edges: \(ProgressOutput.number(edgesCount))")
+            let initialCount = try await self.output.initialNodeCount
+            ProgressOutput.log("Number of initial nodes: \(ProgressOutput.number(initialCount))")
+            ProgressOutput.log("Cyclomatic complexity: \(ProgressOutput.number(edgesCount - nodesCount + 2))")
             return
         }
         #endif
@@ -357,7 +358,7 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
         }
         self.progress.report(pending: 0, inFlight: 0, processed: jobsProcessed, force: true)
         self.progress.finish()
-        print("...Done!")
+        ProgressOutput.log("Finished folding Kripke structures.")
     }
 
 }

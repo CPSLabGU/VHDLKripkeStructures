@@ -57,10 +57,16 @@ final class GPUFrontierExpander {
             let average = self.steps == 0 ? 0 : Double(self.expandedNodes) / Double(self.steps)
             let perSubmission =
                 self.submissions == 0 ? Duration.zero : self.gpuWait / self.submissions
+            let formattedAverage = average.formatted(
+                .number.locale(Locale(identifier: "en_US")).precision(.fractionLength(1))
+            )
             return
-                "GPU steps: \(self.steps) (\(self.smallSteps) under 1024 nodes, \(self.cpuSteps) on CPU) | "
-                + "Average nodes per step: \(average.formatted(.number.precision(.fractionLength(1)))) | "
-                + "Largest step: \(self.largestStep) | Submissions: \(self.submissions) | "
+                "GPU steps: \(ProgressOutput.number(self.steps)) "
+                + "(\(ProgressOutput.number(self.smallSteps)) under 1,024 nodes, "
+                + "\(ProgressOutput.number(self.cpuSteps)) on CPU) | "
+                + "Average nodes per step: \(formattedAverage) | "
+                + "Largest step: \(ProgressOutput.number(self.largestStep)) "
+                + "| Submissions: \(ProgressOutput.number(self.submissions)) | "
                 + "GPU wait: \(self.gpuWait) (\(perSubmission) per submission)"
         }
     }
@@ -1375,15 +1381,14 @@ final class GPUFrontierExpander {
                 processed += chunk
             }
         }
-        print(
-            "\nCompletely explored Kripke structures in \(exploreTime).\n"
-                + "\(self.statistics)\n"
-                + "Flushing buffers. This may take some time."
-        )
+        FileHandle.standardOutput.write(Data("\n".utf8))
+        ProgressOutput.log("Completely explored Kripke structures in \(exploreTime).")
+        ProgressOutput.log("\(self.statistics)")
+        ProgressOutput.log("Flushing buffers. This may take some time.")
         let elapsedTime = try await clock.measure {
             try await flush(isolation: isolation)
         }
-        print("Finished flushing buffers in \(elapsedTime).")
+        ProgressOutput.log("Finished flushing buffers in \(elapsedTime).")
     }
 }
 // swiftlint:enable type_contents_order
