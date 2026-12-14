@@ -53,6 +53,42 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         )
     }
 
+    @Test("Minimum edge costs track inserts and reset.", arguments: StoreBackend.allCases)
+    fileprivate func testMinimumCosts(backend: StoreBackend) async throws {
+        let store = try await backend.makeStore()
+        await #expect(throws: StorageError.self) { try await store.minimumEnergy }
+        await #expect(throws: StorageError.self) { try await store.minimumTime }
+
+        let source = try makeNode(1)
+        let target = try makeNode(2)
+        let sourceID = try await store.addNode(node: source)
+        let first = Edge(
+            target: target,
+            cost: Cost(
+                time: ScientificQuantity(coefficient: 2, exponent: 1),
+                energy: ScientificQuantity(coefficient: 3, exponent: -1)
+            )
+        )
+        let second = Edge(
+            target: source,
+            cost: Cost(
+                time: ScientificQuantity(coefficient: 4, exponent: -1),
+                energy: ScientificQuantity(coefficient: 5, exponent: 0)
+            )
+        )
+        _ = try await store.addEdges(node: sourceID, edges: [first, second, first])
+        #expect(try await store.minimumEnergy == first.cost.energy)
+        #expect(try await store.minimumTime == second.cost.time)
+
+        let zero = Edge(target: target, cost: Cost(time: .zero, energy: .zero))
+        _ = try await store.addEdges(node: sourceID, edges: [zero])
+        #expect(try await store.minimumEnergy == .zero)
+        #expect(try await store.minimumTime == .zero)
+        try await store.reset()
+        await #expect(throws: StorageError.self) { try await store.minimumEnergy }
+        await #expect(throws: StorageError.self) { try await store.minimumTime }
+    }
+
     /// Verify counts reflect distinct stored nodes, edges, and initial nodes.
     @Test("Counts reflect distinct stored nodes, edges, and initial nodes.", arguments: StoreBackend.allCases)
     fileprivate func testCounts(backend: StoreBackend) async throws {

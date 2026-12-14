@@ -59,6 +59,8 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await reopened.initialNodeCount == 1)
         #expect(try await reopened.id(node: source) == sourceID)
         #expect(try await reopened.ids(nodes: edges.map(\.target)) == targets.map { Optional($0) })
+        #expect(try await reopened.minimumTime == edges[0].cost.time)
+        #expect(try await reopened.minimumEnergy == edges[0].cost.energy)
         #expect(try await reopened.isInitial(node: sourceID))
         #expect(Set(try await reopened.edges(node: sourceID).legacyEdges) == Set(edges))
         #expect(try await reopened.edges(node: sourceID).edges.count == 2)

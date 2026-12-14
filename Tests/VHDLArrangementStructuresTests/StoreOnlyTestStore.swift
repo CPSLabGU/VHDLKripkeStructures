@@ -33,6 +33,22 @@ struct StoreOnlyTestStore: KripkeStructureStore {
         }
     }
 
+    /// The minimum energy.
+    var minimumEnergy: ScientificQuantity {
+        get async throws {
+            try self.read()
+            return try await self.backing.minimumEnergy
+        }
+    }
+
+    /// The mimnimum time.
+    var minimumTime: ScientificQuantity {
+        get async throws {
+            try self.read()
+            return try await self.backing.minimumTime
+        }
+    }
+
     /// Verify the operation is a point read from a component.
     private func read() throws {
         guard self.isInput else {

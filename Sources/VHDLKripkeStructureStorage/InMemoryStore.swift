@@ -47,6 +47,26 @@ public actor InMemoryStore: KripkeStructureStore {
         }
     }
 
+    /// The minimum energy of any stored edge.
+    public var minimumEnergy: ScientificQuantity {
+        get throws(StorageError) {
+            guard let value = self.edges.values.lazy.flatMap({ $0 }).map({ $0.cost.energy }).min() else {
+                throw StorageError.invalidInput(message: "The store has no edges.")
+            }
+            return value
+        }
+    }
+
+    /// The minimum time of any stored edge.
+    public var minimumTime: ScientificQuantity {
+        get throws(StorageError) {
+            guard let value = self.edges.values.lazy.flatMap({ $0 }).map({ $0.cost.time }).min() else {
+                throw StorageError.invalidInput(message: "The store has no edges.")
+            }
+            return value
+        }
+    }
+
     /// Construct an in-memory store.
     @inlinable
     public init() {}

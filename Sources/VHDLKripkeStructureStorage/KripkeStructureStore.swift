@@ -13,6 +13,14 @@ public protocol KripkeStructureStore: Sendable {
     /// The number of initial nodes in the store.
     var initialNodeCount: Int { get async throws }
 
+    /// The minimum energy labelling an edge in this kripke structure.
+    /// - Throws: `StorageError.invalidInput` if the store has no edges.
+    var minimumEnergy: ScientificQuantity { get async throws }
+
+    /// The minimum time labelling an edge in this kripke structure.
+    /// - Throws: `StorageError.invalidInput` if the store has no edges.
+    var minimumTime: ScientificQuantity { get async throws }
+
     /// Add edges to a node.
     ///
     /// Add the given ``edges`` to the specified ``node``. This operation appends to any existing node the

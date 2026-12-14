@@ -33,6 +33,36 @@ extension SQLiteStore {
         get throws { try self.count("SELECT COUNT(*) FROM nodes WHERE initial = 1") }
     }
 
+    /// The minimum energy of any stored edge.
+    public var minimumEnergy: ScientificQuantity {
+        get throws { try self.minimumCost(\.energy) }
+    }
+
+    /// The minimum time of any stored edge.
+    public var minimumTime: ScientificQuantity {
+        get throws { try self.minimumCost(\.time) }
+    }
+
+    private func minimumCost(_ component: KeyPath<Cost, ScientificQuantity>) throws -> ScientificQuantity {
+        let database = try self.database
+        return try database.statement("SELECT DISTINCT cost FROM edges") { statement in
+            var minimum: ScientificQuantity?
+            while try database.next(statement) {
+                let cost = try self.decoder.decode(Cost.self, from: database.data(statement, column: 0))
+                let value = cost[keyPath: component]
+                if let current = minimum {
+                    if value < current { minimum = value }
+                } else {
+                    minimum = value
+                }
+            }
+            guard let minimum else {
+                throw StorageError.invalidInput(message: "The store has no edges.")
+            }
+            return minimum
+        }
+    }
+
     /// Retrieve the number of edges for a given node.
     public func edgeCount(node: UUID) throws -> Int {
         try self.count("SELECT COUNT(*) FROM edges WHERE source = '\(node.uuidString)'")
