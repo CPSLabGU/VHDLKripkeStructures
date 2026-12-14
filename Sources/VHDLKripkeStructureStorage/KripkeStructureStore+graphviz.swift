@@ -34,6 +34,13 @@ extension KripkeStructureStore {
             throw StorageError.invalidInput(
                 message: "Expected a file to write graphivz content but got a directory:\n\(url.path)"
             )
+        } else {
+            try manager.removeItem(at: url)
+            guard manager.createFile(atPath: url.path, contents: nil) else {
+                throw StorageError.invalidInput(
+                    message: "Failed to create file at path:\n\(url.path)"
+                )
+            }
         }
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
