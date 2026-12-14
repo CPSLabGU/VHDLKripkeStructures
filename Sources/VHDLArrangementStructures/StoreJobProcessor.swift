@@ -265,6 +265,11 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
         self.progress.report(pending: pending, inFlight: 0, processed: processed)
     }
 
+    /// Report how much component data has been encoded for the GPU.
+    func reportGPUPreparation(encoded: Int, total: Int) {
+        self.progress.reportPreparation(encoded: encoded, total: total)
+    }
+
     /// Report GPU output persisted to the store, which can dominate runtime while buffers flush.
     func reportGPUWrite(_ batch: StoreGPUBatch) {
         self.progress.reportWritten(

@@ -9,7 +9,10 @@ extension StoreJobProcessor {
         guard MTLCreateSystemDefaultDevice() != nil,
             var input = try await StoreGPUInput.prepare(
                 arrangement: self.arrangement,
-                components: self.components
+                components: self.components,
+                progress: { encoded, total in
+                    await self.reportGPUPreparation(encoded: encoded, total: total)
+                }
             ),
             let expander = GPUFrontierExpander(storeInput: input)
         else { return false }

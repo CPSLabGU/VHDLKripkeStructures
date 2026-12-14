@@ -112,7 +112,8 @@ struct StoreGPUInput: Sendable {
     /// Prepare shader tables from stable component stores; return nil for unsupported key geometry.
     static func prepare(
         arrangement: Arrangement,
-        components: [LLFSMInstance: any KripkeStructureStore]
+        components: [LLFSMInstance: any KripkeStructureStore],
+        progress: @Sendable (_ encoded: Int, _ total: Int) async -> Void = { _, _ in }
     ) async throws -> Self? {
         let instances = arrangement.allInstances.sorted { $0.name < $1.name }
         let globals = arrangement.globalVariables.sorted()
@@ -135,6 +136,9 @@ struct StoreGPUInput: Sendable {
             result.indices.append(indices)
         }
         var context = StoreGPUEncodingContext(arrangement: arrangement, globals: globals)
+        let total = result.nodeIDs.reduce(0) { $0 + $1.count }
+        var encoded = 0
+        await progress(encoded, total)
         for (index, instance) in instances.enumerated() {
             guard let store = components[instance] else {
                 throw StorageError.invalidInput(message: "A component store is missing.")
@@ -144,7 +148,10 @@ struct StoreGPUInput: Sendable {
                     instance: instance,
                     index: index,
                     store: store,
-                    context: &context
+                    context: &context,
+                    encoded: &encoded,
+                    total: total,
+                    progress: progress
                 )
             else { return nil }
         }
@@ -192,7 +199,10 @@ struct StoreGPUInput: Sendable {
         instance: LLFSMInstance,
         index: Int,
         store: any KripkeStructureStore,
-        context: inout StoreGPUEncodingContext
+        context: inout StoreGPUEncodingContext,
+        encoded: inout Int,
+        total: Int,
+        progress: @Sendable (_ encoded: Int, _ total: Int) async -> Void
     ) async throws -> Bool {
         let base = self.edgeStarts.count
         guard base <= Int(UInt32.max) else { return false }
@@ -216,11 +226,15 @@ struct StoreGPUInput: Sendable {
             guard nodes.count == ids.count, edges.count == ids.count else {
                 throw StorageError.corruptedStore(message: "Incorrect component page size.")
             }
+            let allTargets = try await store.ids(nodes: edges.flatMap { $0.map(\.target) })
+            guard allTargets.count == edges.reduce(0, { $0 + $1.count }) else {
+                throw StorageError.corruptedStore(message: "Incorrect component target ID count.")
+            }
+            var targetStart = 0
             for offset in nodes.indices {
-                let targets = try await store.ids(nodes: edges[offset].map(\.target))
-                guard targets.count == edges[offset].count else {
-                    throw StorageError.corruptedStore(message: "Incorrect component target ID count.")
-                }
+                let targetEnd = targetStart + edges[offset].count
+                let targets = Array(allTargets[targetStart..<targetEnd])
+                targetStart = targetEnd
                 try self.encode(
                     StoreGPUComponentSource(
                         node: nodes[offset],
@@ -236,6 +250,8 @@ struct StoreGPUInput: Sendable {
                     context: &context
                 )
             }
+            encoded += end - start
+            await progress(encoded, total)
             start = end
         }
         return true

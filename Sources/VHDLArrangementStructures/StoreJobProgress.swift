@@ -43,6 +43,17 @@ struct StoreJobProgress {
         FileHandle.standardOutput.write(Data(line.utf8))
     }
 
+    /// Print how many component nodes have been encoded for the GPU, throttled like `report`.
+    mutating func reportPreparation(encoded: Int, total: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard encoded == total || now - self.lastUpdate >= 0.1 else { return }
+        self.lastUpdate = now
+        let line =
+            "\rPreparing GPU tables: \(encoded)/\(total) component nodes encoded\u{1B}[K"
+            + (encoded == total ? "\n" : "")
+        FileHandle.standardOutput.write(Data(line.utf8))
+    }
+
     /// Record sources written to the output store and print the updated counts.
     mutating func reportWritten(sources: Int, pending: Int, processed: Int) {
         self.writtenCount = (self.writtenCount ?? 0) + sources
