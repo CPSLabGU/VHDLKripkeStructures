@@ -5,6 +5,8 @@ import Foundation
 struct StoreJobProgress {
     /// Most recent processed count, including updates suppressed by throttling.
     private(set) var processedCount = 0
+    /// Number of source nodes written to the output store, when writes are tracked separately.
+    private var writtenCount: Int?
     /// Recent changes in queued and in-flight work.
     private var deltas = JobDeltaStore()
     /// Most recent update time.
@@ -35,8 +37,16 @@ struct StoreJobProgress {
         let line =
             "\rJobs left: \(totalPending) | Jobs in progress: \(inFlight) "
             + "| Jobs Processed: \(processed) | Job Delta Avg: \(self.deltaTotal / self.deltaCount) "
-            + "| Job Delta (Last Second): \(self.deltas.average)\u{1B}[K"
+            + "| Job Delta (Last Second): \(self.deltas.average)"
+            + (self.writtenCount.map { " | Nodes Written: \($0)/\(processed + totalPending)" } ?? "")
+            + "\u{1B}[K"
         FileHandle.standardOutput.write(Data(line.utf8))
+    }
+
+    /// Record sources written to the output store and print the updated counts.
+    mutating func reportWritten(sources: Int, pending: Int, processed: Int) {
+        self.writtenCount = (self.writtenCount ?? 0) + sources
+        self.report(pending: pending, inFlight: 0, processed: processed)
     }
 
     /// Finish the progress line before subsequent output.

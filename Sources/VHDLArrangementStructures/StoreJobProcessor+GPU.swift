@@ -28,7 +28,10 @@ extension StoreJobProcessor {
             progress: { pending, processed in
                 self.reportGPUProgress(pending: pending, processed: processed)
             },
-            sink: { batch in try await sink.write(batch) }
+            sink: { batch in
+                try await sink.write(batch)
+                self.reportGPUWrite(batch)
+            }
         )
         return true
     }
