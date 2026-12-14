@@ -160,16 +160,16 @@ public actor SQLiteStore: KripkeStructureStore {
 
     /// Atomically intern nodes, preserving input order and repeated values.
     @discardableResult
-    public func addNodes(nodes: [Node]) throws -> [UUID] {
+    public func addNodes(nodes: [Node]) throws -> [NodeView] {
         let database = try self.database
         return try database.transaction {
-            try nodes.map { try self.intern($0, database: database) }
+            try nodes.map { NodeView(id: try self.intern($0, database: database), node: $0) }
         }
     }
 
     /// Atomically register source nodes and their edges, returning source IDs in input order.
     @discardableResult
-    public func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) throws -> [UUID] {
+    public func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) throws -> [NodeView] {
         guard nodes.count == edges.count, Set(nodes).count == nodes.count else {
             throw StorageError.invalidInput(message: "Source nodes must be unique and match the edge arrays.")
         }
@@ -179,7 +179,7 @@ public actor SQLiteStore: KripkeStructureStore {
             for (id, edgeList) in zip(ids, edges) {
                 _ = try self.insertEdges(edgeList, source: id, database: database)
             }
-            return ids
+            return zip(ids, nodes).map { NodeView(id: $0, node: $1) }
         }
     }
 
@@ -224,7 +224,7 @@ public actor SQLiteStore: KripkeStructureStore {
 
     /// Append distinct edges, interning targets and returning one UUID per input edge.
     @discardableResult
-    public func addEdges(node: UUID, edges: [Edge]) throws -> [UUID] {
+    public func addEdges(node: UUID, edges: [Edge]) throws -> [NodeView] {
         let database = try self.database
         return try database.transaction {
             try self.require(node, database: database)
@@ -234,7 +234,7 @@ public actor SQLiteStore: KripkeStructureStore {
 
     /// Atomically append edges, preserving the grouping and order of target IDs.
     @discardableResult
-    public func addEdges(nodes: [UUID], edges: [[Edge]]) throws -> [[UUID]] {
+    public func addEdges(nodes: [UUID], edges: [[Edge]]) throws -> [[NodeView]] {
         guard nodes.count == edges.count, Set(nodes).count == nodes.count else {
             throw StorageError.invalidInput(message: "Source IDs must be unique and match the edge arrays.")
         }
@@ -323,7 +323,7 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// Append unique edges using UUID references rather than nested target payloads.
-    private func insertEdges(_ edges: [Edge], source: UUID, database: SQLiteConnection) throws -> [UUID] {
+    private func insertEdges(_ edges: [Edge], source: UUID, database: SQLiteConnection) throws -> [NodeView] {
         try edges.map { edge in
             let target = try self.intern(edge.target, database: database)
             try self.insertEdge(
@@ -332,7 +332,7 @@ public actor SQLiteStore: KripkeStructureStore {
                 cost: self.encoder.encode(edge.cost),
                 database: database
             )
-            return target
+            return NodeView(id: target, node: edge.target)
         }
     }
 
@@ -348,18 +348,24 @@ public actor SQLiteStore: KripkeStructureStore {
     }
 
     /// Read targets through the node table, decoding one complete source list.
-    func readEdges(_ source: UUID, database: SQLiteConnection) throws -> [Edge] {
+    func readEdges(_ source: UUID, database: SQLiteConnection) throws -> [EdgeView] {
         try database.statement(
-            "SELECT nodes.payload, edges.cost FROM edges JOIN nodes ON nodes.id = edges.target "
+            "SELECT edges.target, nodes.payload, edges.cost FROM edges JOIN nodes ON nodes.id = edges.target "
                 + "WHERE edges.source = ?",
             [.text(source.uuidString)]
         ) { statement in
-            var result: [Edge] = []
+            var result: [EdgeView] = []
             while try database.next(statement) {
                 result.append(
-                    Edge(
-                        target: try self.decoder.decode(Node.self, from: database.data(statement, column: 0)),
-                        cost: try self.decoder.decode(Cost.self, from: database.data(statement, column: 1))
+                    EdgeView(
+                        target: NodeView(
+                            id: try database.uuid(statement, column: 0),
+                            node: try self.decoder.decode(
+                                Node.self,
+                                from: database.data(statement, column: 1)
+                            )
+                        ),
+                        cost: try self.decoder.decode(Cost.self, from: database.data(statement, column: 2))
                     )
                 )
             }
@@ -384,15 +390,24 @@ public actor SQLiteStore: KripkeStructureStore {
 
 /// Additional graph operations backed by the store's indexed node and edge tables.
 extension SQLiteStore {
-    /// Read a complete, unordered adjacency list; an unknown source has no edges.
-    public func edges(node: UUID) throws -> [Edge] {
-        try self.readEdges(node, database: self.database)
+    /// Read a source node and its complete adjacency list.
+    public func edges(node: UUID) throws -> EdgePage {
+        let database = try self.database
+        return EdgePage(
+            node: try self.readNode(node, database: database),
+            edges: try self.readEdges(node, database: database)
+        )
     }
 
     /// Read adjacency lists in requested source order.
-    public func edges(nodes: [UUID]) throws -> [[Edge]] {
+    public func edges(nodes: [UUID]) throws -> [EdgePage] {
         let database = try self.database
-        return try nodes.map { try self.readEdges($0, database: database) }
+        return try nodes.map {
+            EdgePage(
+                node: try self.readNode($0, database: database),
+                edges: try self.readEdges($0, database: database)
+            )
+        }
     }
 
     /// Test node membership using value equality.
@@ -412,26 +427,26 @@ extension SQLiteStore {
     }
 
     /// Retrieve a node by its UUID.
-    public func node(id: UUID) throws -> Node {
-        let database = try self.database
-        return try database.statement("SELECT payload FROM nodes WHERE id = ?", [.text(id.uuidString)]) {
-            guard try database.next($0) else {
-                throw StorageError.invalidInput(message: "Node does not exist in storage.")
-            }
-            return try self.decoder.decode(Node.self, from: database.data($0, column: 0))
-        }
+    public func node(id: UUID) throws -> NodeView {
+        try self.readNode(id, database: self.database)
     }
 
     /// Retrieve nodes in requested UUID order, rejecting missing IDs.
-    public func nodes(ids: [UUID]) throws -> [Node] {
+    public func nodes(ids: [UUID]) throws -> [NodeView] {
         let database = try self.database
-        return try ids.map { id in
-            try database.statement("SELECT payload FROM nodes WHERE id = ?", [.text(id.uuidString)]) {
-                guard try database.next($0) else {
-                    throw StorageError.invalidInput(message: "Node does not exist in storage.")
-                }
-                return try self.decoder.decode(Node.self, from: database.data($0, column: 0))
+        return try ids.map { try self.readNode($0, database: database) }
+    }
+
+    /// Read one stored node, rejecting a missing ID.
+    func readNode(_ id: UUID, database: SQLiteConnection) throws -> NodeView {
+        try database.statement("SELECT payload FROM nodes WHERE id = ?", [.text(id.uuidString)]) {
+            guard try database.next($0) else {
+                throw StorageError.invalidInput(message: "Node does not exist in storage.")
             }
+            return NodeView(
+                id: id,
+                node: try self.decoder.decode(Node.self, from: database.data($0, column: 0))
+            )
         }
     }
 

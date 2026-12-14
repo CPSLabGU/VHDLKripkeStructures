@@ -49,7 +49,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let sourceID = UUID()
         try await store.addNode(node: source, withID: sourceID)
         let edges = [self.edge(target), self.edge(target, cost: 2), self.edge(target)]
-        let targets = try await store.addEdges(node: sourceID, edges: edges)
+        let targets = try await store.addEdges(node: sourceID, edges: edges).map(\.id)
         try await store.makeInitial(node: sourceID)
         await store.close()
 
@@ -60,8 +60,8 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await reopened.id(node: source) == sourceID)
         #expect(try await reopened.ids(nodes: edges.map(\.target)) == targets.map { Optional($0) })
         #expect(try await reopened.isInitial(node: sourceID))
-        #expect(Set(try await reopened.edges(node: sourceID)) == Set(edges))
-        #expect(try await reopened.edges(node: sourceID).count == 2)
+        #expect(Set(try await reopened.edges(node: sourceID).legacyEdges) == Set(edges))
+        #expect(try await reopened.edges(node: sourceID).edges.count == 2)
         await reopened.close()
 
         let fresh = try SQLiteStore(fileURL: file)
@@ -109,7 +109,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let id = try await store.addNode(node: first)
         #expect(try await store.addNode(node: equal) == id)
         #expect(try await store.nodes(after: nil, limit: .max).items.count == 1)
-        #expect(try await store.nodes(ids: [id])[0].currentState.rawValue == "State")
+        #expect(try await store.nodes(ids: [id])[0].node.currentState.rawValue == "State")
         await store.close()
     }
 
@@ -137,10 +137,10 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
                     ]
                 )
             }
-        let ids = try await store.addNodes(nodes: nodes)
+        let ids = try await store.addNodes(nodes: nodes).map(\.id)
         #expect(ids[0] != ids[1])
-        #expect(try await store.addNodes(nodes: Array(nodes.reversed())) == Array(ids.reversed()))
-        #expect(try await store.nodes(ids: ids) == nodes)
+        #expect(try await store.addNodes(nodes: Array(nodes.reversed())).map(\.id) == Array(ids.reversed()))
+        #expect(try await store.nodes(ids: ids).map(\.node) == nodes)
         await store.close()
     }
 
@@ -157,7 +157,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
                         node: sourceID,
                         edges: [self.edge(target, cost: UInt(cost))]
                     )
-                    return try #require(ids.first)
+                    return try #require(ids.first).id
                 }
             }
             var result: [UUID] = []
@@ -166,7 +166,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         }
         #expect(Set(ids).count == 1)
         #expect(try await store.nodes(after: nil, limit: .max).items.count == 2)
-        #expect(try await store.edges(node: sourceID).count == 20)
+        #expect(try await store.edges(node: sourceID).edges.count == 20)
         await store.close()
     }
 
@@ -180,7 +180,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         try await store.addNode(node: first, withID: id)
         await #expect(throws: (any Error).self) { try await store.addNode(node: second, withID: id) }
         await #expect(throws: (any Error).self) { try await store.addNode(node: first, withID: UUID()) }
-        #expect(try await store.nodes(ids: [id]) == [first])
+        #expect(try await store.nodes(ids: [id]).map(\.node) == [first])
         #expect(try await !store.exists(node: second))
         await store.close()
     }
@@ -232,7 +232,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
                 ]
             )
         }
-        let edges = try await store.edges(node: sourceID)
+        let edges = try await store.edges(node: sourceID).legacyEdges
         #expect(edges.count == 2)
         #expect(Set(edges) == [firstEdge, secondEdge])
         #expect(try await store.id(node: missing) == nil)
@@ -264,7 +264,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
             )
         }
         #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [original])
-        #expect(try await store.edges(node: originalID).isEmpty)
+        #expect(try await store.edges(node: originalID).edges.isEmpty)
         #expect(try await store.isInitial(node: originalID))
         let structure = KripkeStructure(
             nodes: sources + targets,
@@ -275,13 +275,13 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
             try await store.load(structure: structure)
         }
         #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [original])
-        #expect(try await store.edges(node: originalID).isEmpty)
+        #expect(try await store.edges(node: originalID).edges.isEmpty)
         #expect(try await store.initialNodes(after: nil, limit: .max).items.map(\.node) == [original])
         await #expect(throws: SQLiteStoreError.self) {
             _ = try await store.addEdges(node: originalID, edges: targets.map { self.edge($0) })
         }
         #expect(try await store.ids(nodes: targets) == [nil, nil])
-        #expect(try await store.edges(node: originalID).isEmpty)
+        #expect(try await store.edges(node: originalID).edges.isEmpty)
         try connection.execute("DROP TRIGGER fail_second_edge")
         #expect(try await store.addEdges(node: originalID, edges: [self.edge(targets[0])]).count == 1)
         await store.close()
@@ -298,10 +298,11 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let store = try SQLiteStore(fileURL: directory.appendingPathComponent("graph.sqlite"))
         let sourceID = try await store.addNode(node: source)
         let targetIDs = try await store.addEdges(node: sourceID, edges: targets.map { self.edge($0) })
+            .map(\.id)
         try await store.makeInitial(node: sourceID)
         try await store.writeJSONLines(to: file, pageSize: 1)
         let memory = try await InMemoryStore(contentsOfJSONLines: file)
-        #expect(try await memory.edges(node: sourceID).count == targets.count)
+        #expect(try await memory.edges(node: sourceID).edges.count == targets.count)
         #expect(try await memory.ids(nodes: targets) == targetIDs.map { Optional($0) })
         let imported = try SQLiteStore()
         try await KripkeStructureStoreJSONLinesImporter.load(
@@ -312,7 +313,9 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await imported.id(node: source) == sourceID)
         #expect(try await imported.ids(nodes: targets) == targetIDs.map { Optional($0) })
         #expect(try await imported.isInitial(node: sourceID))
-        #expect(Set(try await imported.edges(node: sourceID)) == Set(targets.map { self.edge($0) }))
+        #expect(
+            Set(try await imported.edges(node: sourceID).legacyEdges) == Set(targets.map { self.edge($0) })
+        )
         await imported.close()
         await store.close()
     }
@@ -329,7 +332,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let source = try self.node(0)
         let target = try self.node(1)
         let edges = [self.edge(target), self.edge(target, cost: 2), self.edge(source, cost: 3)]
-        let ids = try await store.addNodesAndEdges(nodes: [source, target], edges: [edges, []])
+        let ids = try await store.addNodesAndEdges(nodes: [source, target], edges: [edges, []]).map(\.id)
         let sourceID = try #require(ids.first)
         try await store.makeInitial(nodes: ids)
         do {
@@ -340,7 +343,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         try await store.writeJSONLines(to: fileURL, pageSize: 1)
         let restored = try await InMemoryStore(contentsOfJSONLines: fileURL)
         #expect(try await restored.ids(nodes: [source, target]) == ids.map { Optional($0) })
-        #expect(Set(try await restored.edges(node: sourceID)) == Set(edges))
+        #expect(Set(try await restored.edges(node: sourceID).legacyEdges) == Set(edges))
         #expect(
             Set(try await restored.initialNodes(after: nil, limit: 2).items.map(\.node))
                 == Set([source, target])
@@ -367,7 +370,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let connection = try SQLiteConnection(path: file.path)
         try connection.execute("PRAGMA user_version = 3")
         #expect(throws: (any Error).self) { try SQLiteStore(fileURL: file) }
-        #expect(try await store.nodes(ids: [id]) == [node])
+        #expect(try await store.nodes(ids: [id]).map(\.node) == [node])
         await store.close()
         await store.close()
         await #expect(throws: (any Error).self) { try await store.nodes(after: nil, limit: 1) }
@@ -457,7 +460,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         #expect(ids.allSatisfy { $0.uuidString.dropFirst(14).first == "7" })
         let store = try SQLiteStore()
         let stored = try await store.addNodes(nodes: try (0..<20).map { try self.node($0) })
-        #expect(stored.map(\.uuidString) == stored.map(\.uuidString).sorted())
+        #expect(stored.map(\.id.uuidString) == stored.map(\.id.uuidString).sorted())
         await store.close()
     }
 
@@ -470,7 +473,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let store = try SQLiteStore()
         let source = try self.node(0)
         let target = try self.node(1)
-        let ids = try await store.addNodesAndEdges(nodes: [source], edges: [[self.edge(target)]])
+        let ids = try await store.addNodesAndEdges(nodes: [source], edges: [[self.edge(target)]]).map(\.id)
         try await store.makeInitial(nodes: ids)
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase

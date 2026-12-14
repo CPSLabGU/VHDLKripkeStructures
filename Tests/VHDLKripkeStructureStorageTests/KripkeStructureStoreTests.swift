@@ -68,10 +68,12 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.nodeCount == 1)
 
         let edge = makeEdge(target: target)
-        let targetIDs = try await store.addEdges(
-            node: sourceID,
-            edges: [edge, edge, makeEdge(target: target, cost: 2)]
-        )
+        let targetIDs =
+            try await store.addEdges(
+                node: sourceID,
+                edges: [edge, edge, makeEdge(target: target, cost: 2)]
+            )
+            .map(\.id)
         #expect(try await store.nodeCount == 2)
         #expect(try await store.edgeCount == 2)
         _ = try await store.addEdges(node: sourceID, edges: [edge])
@@ -103,8 +105,8 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.exists(node: equal))
         #expect(try await store.id(node: equal) == id)
         #expect(try await store.ids(nodes: [missing, first, equal]) == [nil, id, id])
-        #expect(try await store.node(id: id) == first)
-        #expect(try await store.nodes(ids: [id]) == [first])
+        #expect(try await store.node(id: id).node == first)
+        #expect(try await store.nodes(ids: [id]).map(\.node) == [first])
         await #expect(throws: (any Error).self) { try await store.node(id: UUID()) }
     }
 
@@ -184,12 +186,12 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         let missing = try makeNode(3)
 
         #expect(try await store.addNodes(nodes: []).isEmpty)
-        let ids = try await store.addNodes(nodes: [first, second, first])
+        let ids = try await store.addNodes(nodes: [first, second, first]).map(\.id)
         try #require(ids.count == 3)
         #expect(ids[0] == ids[2])
         #expect(ids[0] != ids[1])
         #expect(try await store.ids(nodes: [second, missing, first]) == [ids[1], nil, ids[0]])
-        #expect(try await store.nodes(ids: [ids[1], ids[0], ids[1]]) == [second, first, second])
+        #expect(try await store.nodes(ids: [ids[1], ids[0], ids[1]]).map(\.node) == [second, first, second])
     }
 
     /// Verify single and bulk edge insertion and retrieval.
@@ -201,26 +203,28 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         let target = try makeNode(3)
         let firstEdge = makeEdge(target: target)
         let secondEdge = makeEdge(target: second, cost: 2)
-        let ids = try await store.addNodes(nodes: [first, second])
+        let ids = try await store.addNodes(nodes: [first, second]).map(\.id)
         try #require(ids.count == 2)
         #expect(ids[0] != ids[1])
         #expect(try await store.id(node: first) == ids[0])
 
-        let targetIDs = try await store.addEdges(node: ids[0], edges: [firstEdge, secondEdge])
+        let targetIDs = try await store.addEdges(node: ids[0], edges: [firstEdge, secondEdge]).map(\.id)
         let targetID = try #require(try await store.id(node: target))
         #expect(targetIDs == [targetID, ids[1]])
-        let batchTargetIDs = try await store.addEdges(
-            nodes: [ids[0], ids[1]],
-            edges: [[secondEdge], [secondEdge, firstEdge]]
-        )
+        let batchTargetIDs =
+            try await store.addEdges(
+                nodes: [ids[0], ids[1]],
+                edges: [[secondEdge], [secondEdge, firstEdge]]
+            )
+            .map { $0.map(\.id) }
         #expect(batchTargetIDs == [[ids[1]], [ids[1], targetID]])
-        let edgeLists = try await store.edges(nodes: [ids[0], ids[1]])
+        let edgeLists = try await store.edges(nodes: [ids[0], ids[1]]).map(\.legacyEdges)
         try #require(edgeLists.count == 2)
         #expect(Set(edgeLists[0]) == Set([firstEdge, secondEdge]))
         #expect(edgeLists[0].count == 2)
         #expect(Set(edgeLists[1]) == Set([firstEdge, secondEdge]))
         #expect(edgeLists[1].count == 2)
-        #expect(Set(try await store.edges(node: ids[0])) == Set(edgeLists[0]))
+        #expect(Set(try await store.edges(node: ids[0]).legacyEdges) == Set(edgeLists[0]))
     }
 
     /// Verify point and batch edge counts include distinct edges and preserve source order.
@@ -231,7 +235,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         let second = try makeNode(2)
         let isolated = try makeNode(3)
         let sharedTarget = try makeNode(4)
-        let ids = try await store.addNodes(nodes: [first, second, isolated])
+        let ids = try await store.addNodes(nodes: [first, second, isolated]).map(\.id)
         let repeatedEdge = makeEdge(target: sharedTarget)
         let firstEdges = [repeatedEdge, repeatedEdge, makeEdge(target: second, cost: 2)]
         let secondEdges = [makeEdge(target: sharedTarget, cost: 3)]
@@ -256,15 +260,15 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
 
         #expect(try await !store.exists(node: first))
         #expect(try await !store.exists(node: second))
-        let ids = try await store.addEdges(node: sourceID, edges: edges)
+        let ids = try await store.addEdges(node: sourceID, edges: edges).map(\.id)
         let firstID = try #require(try await store.id(node: first))
         let secondID = try #require(try await store.id(node: second))
         #expect(ids == [secondID, firstID, secondID])
-        #expect(try await store.nodes(ids: ids) == edges.map(\.target))
-        #expect(try await store.addEdges(node: sourceID, edges: edges) == ids)
+        #expect(try await store.nodes(ids: ids).map(\.node) == edges.map(\.target))
+        #expect(try await store.addEdges(node: sourceID, edges: edges).map(\.id) == ids)
         #expect(try await store.addEdges(node: sourceID, edges: []).isEmpty)
-        #expect(Set(try await store.edges(node: sourceID)) == Set(edges))
-        #expect(try await store.edges(node: sourceID).count == 2)
+        #expect(Set(try await store.edges(node: sourceID).legacyEdges) == Set(edges))
+        #expect(try await store.edges(node: sourceID).edges.count == 2)
         let page = try await store.nodes(after: nil, limit: .max)
         #expect(page.nextCursor == nil)
         #expect(Set(page.items.map(\.node)) == Set([source, first, second]))
@@ -276,7 +280,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
     fileprivate func testBatchEdgeTargetIDs(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
         let sources = try (0...2).map { try makeNode($0) }
-        let sourceIDs = try await store.addNodes(nodes: sources)
+        let sourceIDs = try await store.addNodes(nodes: sources).map(\.id)
         let first = try makeNode(3)
         let second = try makeNode(4)
         let edges = [
@@ -284,13 +288,13 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
             [],
             [makeEdge(target: first), makeEdge(target: sources[0])],
         ]
-        let ids = try await store.addEdges(nodes: sourceIDs, edges: edges)
+        let ids = try await store.addEdges(nodes: sourceIDs, edges: edges).map { $0.map(\.id) }
         let firstID = try #require(try await store.id(node: first))
         let secondID = try #require(try await store.id(node: second))
         #expect(ids == [[secondID, firstID, secondID], [], [firstID, sourceIDs[0]]])
-        #expect(try await store.addEdges(nodes: sourceIDs, edges: edges) == ids)
+        #expect(try await store.addEdges(nodes: sourceIDs, edges: edges).map { $0.map(\.id) } == ids)
         #expect(try await store.addEdges(nodes: [], edges: []).isEmpty)
-        let storedEdges = try await store.edges(nodes: sourceIDs)
+        let storedEdges = try await store.edges(nodes: sourceIDs).map(\.legacyEdges)
         #expect(storedEdges.map { Set($0) } == edges.map { Set($0) })
         #expect(storedEdges.map(\.count) == [2, 0, 2])
         let page = try await store.nodes(after: nil, limit: .max)
@@ -316,7 +320,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
             _ = try await store.addEdges(nodes: [sourceID, sourceID], edges: [[edge], [edge]])
         }
         #expect(try await !store.exists(node: target))
-        #expect(try await store.edges(node: sourceID).isEmpty)
+        #expect(try await store.edges(node: sourceID).edges.isEmpty)
         #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [source])
     }
 
@@ -325,7 +329,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
     fileprivate func testInitialNodes(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
         let nodes = try (1...3).map { try makeNode($0) }
-        let ids = try await store.addNodes(nodes: nodes)
+        let ids = try await store.addNodes(nodes: nodes).map(\.id)
         try #require(ids.count == nodes.count)
         #expect(try await !store.isInitial(node: ids[0]))
         try await store.makeInitial(node: ids[0])
@@ -356,7 +360,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
     fileprivate func testInitialNodesLargeLimit(backend: StoreBackend) async throws {
         let store = try await backend.makeStore()
         let nodes = try (1...3).map { try makeNode($0) }
-        let ids = try await store.addNodes(nodes: nodes)
+        let ids = try await store.addNodes(nodes: nodes).map(\.id)
         try await store.makeInitial(nodes: ids)
         let first = try await store.initialNodes(after: nil, limit: 1)
         let cursor = try #require(first.nextCursor)
@@ -373,7 +377,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         let store = try await backend.makeStore()
         let nodes = try (1...3).map { try makeNode($0) }
         let edges = nodes.map { [makeEdge(target: $0)] }
-        let ids = try await store.addNodesAndEdges(nodes: nodes, edges: edges)
+        let ids = try await store.addNodesAndEdges(nodes: nodes, edges: edges).map(\.id)
 
         var result: [Node] = []
         var cursor: StoreCursor?
@@ -390,7 +394,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(result.count == nodes.count)
         #expect(Set(result) == Set(nodes))
 
-        var views: [EdgeView] = []
+        var views: [EdgePage] = []
         cursor = nil
         for _ in 0..<4 {
             let page = try await store.edges(after: cursor, limit: 1)
@@ -403,9 +407,9 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         }
         #expect(cursor == nil)
         #expect(views.count == nodes.count)
-        #expect(Set(views.map(\.nodeId)) == Set(ids))
+        #expect(Set(views.map(\.node.id)) == Set(ids))
         for view in views {
-            #expect(view.edges == [makeEdge(target: view.node)])
+            #expect(view.legacyEdges == [makeEdge(target: view.node.node)])
         }
     }
 
@@ -446,17 +450,17 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         let targets = try (1...3).map { try makeNode($0) }
         let expected = targets.map { makeEdge(target: $0) }
         let sourceID = try await store.addNode(node: source)
-        let targetIDs = try await store.addEdges(node: sourceID, edges: expected)
-        #expect(try await store.nodes(ids: targetIDs) == targets)
+        let targetIDs = try await store.addEdges(node: sourceID, edges: expected).map(\.id)
+        #expect(try await store.nodes(ids: targetIDs).map(\.node) == targets)
         let page = try await store.edges(after: nil, limit: 1)
 
         #expect(page.items.count == 1)
-        #expect(page.items[0].node == source)
-        #expect(Set(page.items[0].edges) == Set(expected))
+        #expect(page.items[0].node.node == source)
+        #expect(Set(page.items[0].legacyEdges) == Set(expected))
         let cursor = try #require(page.nextCursor)
         let rest = try await store.edges(after: cursor, limit: .max)
         #expect(rest.nextCursor == nil)
-        #expect(Set(rest.items.map(\.node)) == Set(targets))
+        #expect(Set(rest.items.map(\.node.node)) == Set(targets))
         #expect(rest.items.allSatisfy { $0.edges.isEmpty })
     }
 
@@ -470,7 +474,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         let sourceID = try await store.addNode(node: source)
         #expect(try await store.addEdges(node: sourceID, edges: expected).count == expected.count)
         let page = try await store.edges(after: nil, limit: .max)
-        let actual = page.items.flatMap(\.edges)
+        let actual = page.items.flatMap(\.legacyEdges)
 
         #expect(Set(actual) == Set(expected))
     }
@@ -501,9 +505,9 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         let page = try await store.nodes(after: nil, limit: .max)
         #expect(page.items.count == 3)
         #expect(Set(page.items.map(\.node)) == Set([original, source, target]))
-        #expect(Set(try await store.edges(node: sourceID)) == Set([originalEdge, addedEdge]))
-        #expect(try await store.edges(node: sourceID).count == 2)
-        #expect(try await store.edges(node: targetID) == [selfEdge])
+        #expect(Set(try await store.edges(node: sourceID).legacyEdges) == Set([originalEdge, addedEdge]))
+        #expect(try await store.edges(node: sourceID).edges.count == 2)
+        #expect(try await store.edges(node: targetID).legacyEdges == [selfEdge])
         let initials = try await store.initialNodes(after: nil, limit: .max)
         #expect(initials.items.count == 3)
         #expect(Set(initials.items.map(\.node)) == Set([original, source, target]))
@@ -524,7 +528,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         try await store.load(structure: empty)
         #expect(try await store.id(node: node) == id)
         #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [node])
-        #expect(try await store.edges(node: id) == [edge])
+        #expect(try await store.edges(node: id).legacyEdges == [edge])
         #expect(try await store.isInitial(node: id))
     }
 
@@ -547,7 +551,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         await #expect(throws: (any Error).self) { try await store.load(structure: malformed) }
         #expect(try await store.ids(nodes: [original, added, missing]) == [originalID, nil, nil])
         #expect(try await store.nodes(after: nil, limit: .max).items.map(\.node) == [original])
-        #expect(try await store.edges(node: originalID) == [originalEdge])
+        #expect(try await store.edges(node: originalID).legacyEdges == [originalEdge])
         #expect(try await store.initialNodes(after: nil, limit: .max).items.map(\.node) == [original])
         let valid = KripkeStructure(nodes: [added], edges: [added: []], initialStates: [added])
         try await store.load(structure: valid)
@@ -566,7 +570,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         let store = try await backend.makeStore()
         let node = try makeNode(1)
         let id = try await store.addNode(node: node)
-        #expect(try await store.addEdges(node: id, edges: [makeEdge(target: node)]) == [id])
+        #expect(try await store.addEdges(node: id, edges: [makeEdge(target: node)]).map(\.id) == [id])
         try await store.makeInitial(node: id)
 
         try await store.reset()
@@ -575,7 +579,7 @@ struct KripkeStructureStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.initialNodes(after: nil, limit: 1).items.isEmpty)
         #expect(try await store.edges(after: nil, limit: 1).items.isEmpty)
         let newId = try await store.addNode(node: node)
-        #expect(try await store.edges(node: newId).isEmpty)
+        #expect(try await store.edges(node: newId).edges.isEmpty)
         #expect(try await !store.isInitial(node: newId))
     }
 }

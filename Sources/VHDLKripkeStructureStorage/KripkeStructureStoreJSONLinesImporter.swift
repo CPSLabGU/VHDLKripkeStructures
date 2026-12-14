@@ -279,7 +279,7 @@ enum KripkeStructureStoreJSONLinesImporter {
         }
         let edges = zip(pendingEdges, targetNodes)
             .map { pending, target in
-                Edge(target: target, cost: pending.cost)
+                Edge(target: target.node, cost: pending.cost)
             }
         _ = try await store.addEdges(node: sourceID, edges: edges)
     }

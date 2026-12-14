@@ -131,7 +131,7 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
                 throw StorageError.corruptedStore(message: "Incorrect GPU component payload count.")
             }
             for (local, node) in zip(locals, nodes) {
-                self.componentParts[index][local] = try builder.part(node, instance: index)
+                self.componentParts[index][local] = try builder.part(node.node, instance: index)
             }
         }
         return StoreGPUComponentCache(builder: builder, parts: self.componentParts)

@@ -6,7 +6,7 @@ import VHDLKripkeStructures
 /// A ``KripkeStructureStore`` that exists in memory.
 public actor InMemoryStore: KripkeStructureStore {
     /// The edges of the kripke structure.
-    @usableFromInline var edges: [UUID: Set<Edge>] = [:]
+    @usableFromInline var edges: [UUID: Set<StoreEdge>] = [:]
 
     /// The first node.
     @usableFromInline var firstNode: UUID?
@@ -66,41 +66,27 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Add edges to a node.
     @inlinable
     @discardableResult
-    public func addEdges(node: UUID, edges: [Edge]) async throws(StorageError) -> [UUID] {
+    public func addEdges(node: UUID, edges: [Edge]) async throws(StorageError) -> [NodeView] {
         guard self.nodes[node] != nil else {
             throw StorageError.invalidInput(message: "Adding edges to a node that doesn't exist.")
         }
-        var ids: [UUID] = []
-        var newIDs: Set<UUID> = []
+        var views: [NodeView] = []
+        var storeEdges: [StoreEdge] = []
+        var newIDs: [UUID] = []
         let firstNode = self.firstNode
         let lastNode = self.lastNode
-        do {
+        do throws(StorageError) {
             for edge in edges {
-                if let id = self.ids[edge.target] {
-                    ids.append(id)
-                    continue
-                }
-                let newId = try self.performAddNode(node: edge.target)
-                ids.append(newId)
-                newIDs.insert(newId)
+                let id = try self.intern(edge.target, newIDs: &newIDs)
+                views.append(NodeView(id: id, node: edge.target))
+                storeEdges.append(StoreEdge(target: id, cost: edge.cost))
             }
         } catch {
-            newIDs.forEach {
-                if let node = self.nodes[$0] {
-                    self.ids[node] = nil
-                }
-                self.nodes[$0] = nil
-                self.neighbours[$0] = nil
-            }
-            self.firstNode = firstNode
-            self.lastNode = lastNode
-            if let lastNode = lastNode {
-                self.neighbours[lastNode]?.next = nil
-            }
+            self.rollback(newIDs: newIDs, firstNode: firstNode, lastNode: lastNode)
             throw error
         }
-        self.edges[node, default: []].formUnion(edges)
-        return ids
+        self.edges[node, default: []].formUnion(storeEdges)
+        return views
     }
 
     // swiftlint:disable function_body_length
@@ -108,7 +94,7 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Add edges to miltiple nodes.
     @inlinable
     @discardableResult
-    public func addEdges(nodes: [UUID], edges: [[Edge]]) async throws(StorageError) -> [[UUID]] {
+    public func addEdges(nodes: [UUID], edges: [[Edge]]) async throws(StorageError) -> [[NodeView]] {
         let nodesSet = Set(nodes)
         guard nodesSet.count == nodes.count, nodes.count == edges.count else {
             throw StorageError.invalidInput(
@@ -126,42 +112,30 @@ public actor InMemoryStore: KripkeStructureStore {
                     + "\n\(invalidNodes.map(\.uuidString).joined(separator: "\n"))"
             )
         }
-        var ids: [[UUID]] = []
-        var newIDs: Set<UUID> = []
+        var views: [[NodeView]] = []
+        var storeEdges: [Set<StoreEdge>] = []
+        var newIDs: [UUID] = []
         let firstNode = self.firstNode
         let lastNode = self.lastNode
-        do {
+        do throws(StorageError) {
             for edgeArray in edges {
-                var idSubArray: [UUID] = []
+                var viewSubArray: [NodeView] = []
+                var edgeSet: Set<StoreEdge> = []
                 for edge in edgeArray {
-                    if let id = self.ids[edge.target] {
-                        idSubArray.append(id)
-                        continue
-                    }
-                    let newId = try self.performAddNode(node: edge.target)
-                    idSubArray.append(newId)
-                    newIDs.insert(newId)
+                    let id = try self.intern(edge.target, newIDs: &newIDs)
+                    viewSubArray.append(NodeView(id: id, node: edge.target))
+                    edgeSet.insert(StoreEdge(target: id, cost: edge.cost))
                 }
-                ids.append(idSubArray)
+                views.append(viewSubArray)
+                storeEdges.append(edgeSet)
             }
         } catch {
-            newIDs.forEach {
-                if let node = self.nodes[$0] {
-                    self.ids[node] = nil
-                }
-                self.nodes[$0] = nil
-                self.neighbours[$0] = nil
-            }
-            self.firstNode = firstNode
-            self.lastNode = lastNode
-            if let lastNode = lastNode {
-                self.neighbours[lastNode]?.next = nil
-            }
+            self.rollback(newIDs: newIDs, firstNode: firstNode, lastNode: lastNode)
             throw error
         }
-        let dictionary = Dictionary(uniqueKeysWithValues: zip(nodes, edges.map { Set($0) }))
+        let dictionary = Dictionary(uniqueKeysWithValues: zip(nodes, storeEdges))
         self.edges.merge(dictionary) { $0.union($1) }
-        return ids
+        return views
     }
 
     // swiftlint:enable function_body_length
@@ -182,36 +156,20 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Add or get multiple nodes to the storage.
     @inlinable
     @discardableResult
-    public func addNodes(nodes: [Node]) async throws(StorageError) -> [UUID] {
-        var ids: [UUID] = []
+    public func addNodes(nodes: [Node]) async throws(StorageError) -> [NodeView] {
+        var views: [NodeView] = []
         var newIDs: [UUID] = []
         let firstNode = self.firstNode
         let lastNode = self.lastNode
-        do {
+        do throws(StorageError) {
             for node in nodes {
-                if let id = self.ids[node] {
-                    ids.append(id)
-                    continue
-                }
-                let id = try self.performAddNode(node: node)
-                ids.append(id)
-                newIDs.append(id)
+                views.append(NodeView(id: try self.intern(node, newIDs: &newIDs), node: node))
             }
         } catch {
-            let newNodes = newIDs.compactMap { self.nodes[$0] }
-            newIDs.forEach {
-                self.nodes[$0] = nil
-                self.neighbours[$0] = nil
-            }
-            newNodes.forEach { self.ids[$0] = nil }
-            self.firstNode = firstNode
-            self.lastNode = lastNode
-            if let lastNode {
-                self.neighbours[lastNode]?.next = nil
-            }
+            self.rollback(newIDs: newIDs, firstNode: firstNode, lastNode: lastNode)
             throw error
         }
-        return ids
+        return views
     }
 
     // swiftlint:disable function_body_length
@@ -219,7 +177,7 @@ public actor InMemoryStore: KripkeStructureStore {
     /// Add multiple nodes with their corresponding edges to the storage.
     @inlinable
     @discardableResult
-    public func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws(StorageError) -> [UUID] {
+    public func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws(StorageError) -> [NodeView] {
         let nodeSet = Set(nodes)
         guard nodeSet.count == nodes.count else {
             throw StorageError.invalidInput(
@@ -234,47 +192,36 @@ public actor InMemoryStore: KripkeStructureStore {
         guard !nodes.isEmpty else {
             return []
         }
-        var ids: [UUID] = []
+        var views: [NodeView] = []
         var newIDs: [UUID] = []
         let firstNode = self.firstNode
         let lastNode = self.lastNode
-        var newEdges: [UUID: Set<Edge>] = [:]
-        do {
+        var newEdges: [UUID: Set<StoreEdge>] = [:]
+        do throws(StorageError) {
             for (node, edgeArray) in zip(nodes, edges) {
-                let id: UUID
-                if let currentId = self.ids[node] {
-                    ids.append(currentId)
-                    id = currentId
-                } else {
-                    let newID = try self.performAddNode(node: node)
-                    id = newID
-                    ids.append(newID)
-                    newIDs.append(newID)
-                }
+                let id = try self.intern(node, newIDs: &newIDs)
+                views.append(NodeView(id: id, node: node))
                 let currentEdges = self.edges[id] ?? []
-                let uniqueEdges = Set(edgeArray.filter { !currentEdges.contains($0) })
-                newEdges[id] = uniqueEdges
+                var uniqueEdges: Set<StoreEdge> = []
+                for edge in edgeArray {
+                    let storeEdge = StoreEdge(
+                        target: try self.intern(edge.target, newIDs: &newIDs),
+                        cost: edge.cost
+                    )
+                    if !currentEdges.contains(storeEdge) { uniqueEdges.insert(storeEdge) }
+                }
+                newEdges[id, default: []].formUnion(uniqueEdges)
                 self.edges[id, default: []].formUnion(uniqueEdges)
             }
         } catch {
             newEdges.forEach {
                 self.edges[$0.key]?.subtract($0.value)
             }
-            let nodes = newIDs.compactMap { self.nodes[$0] }
-            nodes.forEach { self.ids[$0] = nil }
-            newIDs.forEach {
-                self.nodes[$0] = nil
-                self.edges[$0] = nil
-                self.neighbours[$0] = nil
-            }
-            self.firstNode = firstNode
-            self.lastNode = lastNode
-            if let lastNode {
-                self.neighbours[lastNode]?.next = nil
-            }
+            newIDs.forEach { self.edges[$0] = nil }
+            self.rollback(newIDs: newIDs, firstNode: firstNode, lastNode: lastNode)
             throw error
         }
-        return ids
+        return views
     }
 
     /// Retrieve the number of edges for a given node.
@@ -293,20 +240,23 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Get all edges for a node.
     @inlinable
-    public func edges(node: UUID) async throws(StorageError) -> [Edge] {
-        Array(self.edges[node] ?? [])
+    public func edges(node: UUID) async throws(StorageError) -> EdgePage {
+        try self.page(node)
     }
 
     /// Get all edges for multiple nodes.
     @inlinable
-    public func edges(nodes: [UUID]) async throws(StorageError) -> [[Edge]] {
-        nodes.map { Array(self.edges[$0] ?? []) }
+    public func edges(nodes: [UUID]) async throws(StorageError) -> [EdgePage] {
+        var pages: [EdgePage] = []
+        pages.reserveCapacity(nodes.count)
+        for node in nodes { pages.append(try self.page(node)) }
+        return pages
     }
 
     /// Get all edges for nodes after a given cursor with a limit.
     @inlinable
     public func edges(after cursor: StoreCursor?, limit: Int) async throws(StorageError) -> StorePage<
-        EdgeView
+        EdgePage
     > {
         guard limit > 0 else {
             throw StorageError.invalidInput(message: "Limit must be positive.")
@@ -320,22 +270,20 @@ public actor InMemoryStore: KripkeStructureStore {
             return StorePage(items: [], nextCursor: nil)
         }
         var processedNodes = 0
-        var views: [EdgeView] = []
+        var pages: [EdgePage] = []
         repeat {
             guard let unwrappedNode = node else {
                 break
             }
-            guard let nodeObj = self.nodes[unwrappedNode], let linkedList = self.neighbours[unwrappedNode]
-            else {
+            guard let linkedList = self.neighbours[unwrappedNode] else {
                 throw StorageError.corruptedStore(message: "Missing node at ID \(unwrappedNode)")
             }
-            let edges = Array(self.edges[unwrappedNode] ?? [])
-            views.append(EdgeView(node: nodeObj, nodeId: unwrappedNode, edges: edges))
+            pages.append(try self.page(unwrappedNode))
             processedNodes += 1
             node = linkedList.next
         } while processedNodes < limit
         let nextCursor = node.map { StoreCursor(id: $0) }
-        return StorePage(items: views, nextCursor: nextCursor)
+        return StorePage(items: pages, nextCursor: nextCursor)
     }
 
     /// Check if a node exists in the storage.
@@ -408,7 +356,7 @@ public actor InMemoryStore: KripkeStructureStore {
         let firstNode = self.firstNode
         let lastNode = self.lastNode
         var initialNodes: Set<UUID> = []
-        var newEdges: [UUID: Set<Edge>] = [:]
+        var newEdges: [UUID: Set<StoreEdge>] = [:]
         do throws(StorageError) {
             for node in structure.nodes {
                 if let id = self.ids[node] {
@@ -428,7 +376,14 @@ public actor InMemoryStore: KripkeStructureStore {
                     throw StorageError.invalidInput(message: "Kripke structure has malformed data!")
                 }
                 let currentEdges = self.edges[id] ?? []
-                let filteredEdges = Set(edges).subtracting(currentEdges)
+                var filteredEdges: Set<StoreEdge> = []
+                for edge in edges {
+                    let storeEdge = StoreEdge(
+                        target: try self.intern(edge.target, newIDs: &newIDs),
+                        cost: edge.cost
+                    )
+                    if !currentEdges.contains(storeEdge) { filteredEdges.insert(storeEdge) }
+                }
                 newEdges[id] = filteredEdges
                 self.edges[id, default: []].formUnion(filteredEdges)
             }
@@ -436,18 +391,7 @@ public actor InMemoryStore: KripkeStructureStore {
             newEdges.forEach {
                 self.edges[$0.key]?.subtract($0.value)
             }
-            newIDs.forEach {
-                if let node = self.nodes[$0] {
-                    self.ids[node] = nil
-                }
-                self.nodes[$0] = nil
-                self.neighbours[$0] = nil
-            }
-            self.firstNode = firstNode
-            self.lastNode = lastNode
-            if let lastNode {
-                self.neighbours[lastNode]?.next = nil
-            }
+            self.rollback(newIDs: newIDs, firstNode: firstNode, lastNode: lastNode)
             throw error
         }
         let newInitialNodes = initialNodes.subtracting(self.initialNodes)
@@ -485,21 +429,21 @@ public actor InMemoryStore: KripkeStructureStore {
 
     /// Retrieve a node by its UUID.
     @inlinable
-    public func node(id: UUID) async throws(StorageError) -> Node {
+    public func node(id: UUID) async throws(StorageError) -> NodeView {
         guard let node = self.nodes[id] else {
             throw StorageError.invalidInput(message: "Node does not exist in storage.")
         }
-        return node
+        return NodeView(id: id, node: node)
     }
 
     /// Retrieve nodes by their UUIDs.
     @inlinable
-    public func nodes(ids: [UUID]) async throws(StorageError) -> [Node] {
-        try ids.map { id throws(StorageError) -> Node in
+    public func nodes(ids: [UUID]) async throws(StorageError) -> [NodeView] {
+        try ids.map { id throws(StorageError) -> NodeView in
             guard let node = self.nodes[id] else {
                 throw StorageError.corruptedStore(message: "Missing node at ID \(id)")
             }
-            return node
+            return NodeView(id: id, node: node)
         }
     }
 
@@ -555,6 +499,44 @@ public actor InMemoryStore: KripkeStructureStore {
             return try self.performAddNode(node: node)
         }
         return id
+    }
+
+    /// Get or add a node, recording newly created IDs for rollback.
+    @inlinable
+    func intern(_ node: Node, newIDs: inout [UUID]) throws(StorageError) -> UUID {
+        if let id = self.ids[node] { return id }
+        let id = try self.performAddNode(node: node)
+        newIDs.append(id)
+        return id
+    }
+
+    /// Remove nodes added by a failed mutation and restore the list endpoints.
+    @inlinable
+    func rollback(newIDs: [UUID], firstNode: UUID?, lastNode: UUID?) {
+        for id in newIDs {
+            if let node = self.nodes[id] { self.ids[node] = nil }
+            self.nodes[id] = nil
+            self.neighbours[id] = nil
+        }
+        self.firstNode = firstNode
+        self.lastNode = lastNode
+        if let lastNode { self.neighbours[lastNode]?.next = nil }
+    }
+
+    /// A node's complete adjacency list with resolved targets.
+    @inlinable
+    func page(_ id: UUID) throws(StorageError) -> EdgePage {
+        guard let node = self.nodes[id] else {
+            throw StorageError.invalidInput(message: "Node does not exist in storage.")
+        }
+        var views: [EdgeView] = []
+        for edge in self.edges[id] ?? [] {
+            guard let target = self.nodes[edge.target] else {
+                throw StorageError.corruptedStore(message: "Missing node at ID \(edge.target)")
+            }
+            views.append(EdgeView(target: NodeView(id: edge.target, node: target), cost: edge.cost))
+        }
+        return EdgePage(node: NodeView(id: id, node: node), edges: views)
     }
 
     /// Synchronous implementation of adding nodes.

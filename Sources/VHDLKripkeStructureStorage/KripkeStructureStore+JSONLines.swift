@@ -288,22 +288,12 @@ extension KripkeStructureStore {
             repeat {
                 let page = try await self.edges(after: edgesCursor, limit: pageSize)
                 for view in page.items {
-                    let targetNodes = view.edges.map(\.target)
-                    let targetIDs = try await self.ids(nodes: targetNodes)
-                    guard targetIDs.count == view.edges.count else {
-                        throw StorageError.corruptedStore(
-                            message: "Edge target ID count does not match edge count."
-                        )
-                    }
-                    for (edge, targetID) in zip(view.edges, targetIDs) {
-                        guard let targetID else {
-                            throw StorageError.corruptedStore(message: "An edge target has no stored ID.")
-                        }
+                    for edge in view.edges {
                         try writeLine(
                             KripkeStructureEdgeRecord(
                                 type: "edge",
-                                sourceID: view.nodeId,
-                                targetID: targetID,
+                                sourceID: view.node.id,
+                                targetID: edge.target.id,
                                 cost: edge.cost
                             )
                         )

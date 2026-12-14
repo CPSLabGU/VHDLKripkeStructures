@@ -50,7 +50,7 @@ struct KripkeStructureStoreExportTests {
         let first = try makeNode(1)
         let second = try makeNode(2)
         let edge = makeEdge(target: second)
-        let ids = try await store.addNodesAndEdges(nodes: [first, second], edges: [[edge], []])
+        let ids = try await store.addNodesAndEdges(nodes: [first, second], edges: [[edge], []]).map(\.id)
         try await store.makeInitial(node: ids[0])
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -194,7 +194,7 @@ struct KripkeStructureStoreExportTests {
             [makeEdge(target: nodes[2])],
             [makeEdge(target: nodes[0])],
         ]
-        let ids = try await source.addNodesAndEdges(nodes: nodes, edges: edges)
+        let ids = try await source.addNodesAndEdges(nodes: nodes, edges: edges).map(\.id)
         try await source.makeInitial(nodes: [ids[0], ids[2]])
         let sourceGraph = try await KripkeStructure(store: source, pageSize: 1)
 
@@ -222,14 +222,14 @@ struct KripkeStructureStoreExportTests {
         let source = try makeNode(2000)
         let sourceID = try await store.addNode(node: source)
         let edges = targets.map { makeEdge(target: $0) }
-        let targetIDs = try await store.addEdges(node: sourceID, edges: edges)
-        #expect(try await store.nodes(ids: targetIDs) == targets)
+        let targetIDs = try await store.addEdges(node: sourceID, edges: edges).map(\.id)
+        #expect(try await store.nodes(ids: targetIDs).map(\.node) == targets)
 
         try await store.writeJSONLines(to: fileURL, pageSize: 1)
         let restored = try await InMemoryStore(contentsOfJSONLines: fileURL)
 
-        #expect(try await restored.edges(node: sourceID).count == targets.count)
-        #expect(Set(try await restored.edges(node: sourceID)) == Set(edges))
+        #expect(try await restored.edges(node: sourceID).edges.count == targets.count)
+        #expect(Set(try await restored.edges(node: sourceID).legacyEdges) == Set(edges))
         #expect(try await restored.ids(nodes: targets) == targetIDs.map { Optional($0) })
     }
 

@@ -45,16 +45,12 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
 
     /// State shared while expanding one component of a combined node.
     private struct ComponentExpansionContext {
-        /// The combined source being expanded.
-        let job: PendingJob
         /// The decoded combined node.
         let combined: CombinedNode
         /// Current arrangement-global values.
         let globals: [ArrangementVariableName: SignalLiteral]
         /// Component instances in key order.
         let instances: [LLFSMInstance]
-        /// Component stores indexed by instance.
-        let components: [LLFSMInstance: any KripkeStructureStore]
         /// The arrangement being composed.
         let arrangement: Arrangement
     }
@@ -109,7 +105,7 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
                     message: "The component store returned an incorrect node count."
                 )
             }
-            nodes.append(values[0])
+            nodes.append(values[0].node)
         }
         return CombinedNode(nodes: nodes, instances: instances)
     }
@@ -121,23 +117,27 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
         components: [LLFSMInstance: any KripkeStructureStore],
         arrangement: Arrangement
     ) async throws -> Expansion {
-        let combined = try await Self.combinedNode(
-            ids: job.componentIDs,
-            instances: instances,
-            components: components
-        )
+        guard job.componentIDs.count == instances.count else {
+            throw StorageError.invalidInput(message: "Component ID count does not match the arrangement.")
+        }
+        var pages: [EdgePage] = []
+        for (instance, id) in zip(instances, job.componentIDs) {
+            guard let store = components[instance] else {
+                throw StorageError.invalidInput(message: "A component store is missing.")
+            }
+            pages.append(try await store.edges(node: id))
+        }
+        let combined = CombinedNode(nodes: pages.map(\.node.node), instances: instances)
         let context = ComponentExpansionContext(
-            job: job,
             combined: combined,
             globals: Job(node: combined, arrangement: arrangement).globalProperties,
             instances: instances,
-            components: components,
             arrangement: arrangement
         )
         var factors: [[ComponentTarget]] = []
         var cost: Cost?
-        for index in instances.indices {
-            let result = try await Self.componentExpansion(at: index, context: context)
+        for (index, page) in pages.enumerated() {
+            let result = try Self.componentExpansion(at: index, page: page, context: context)
             if index == 0 { cost = result.cost }
             factors.append(result.targets)
         }
@@ -168,39 +168,29 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
     /// Filter one component's transitions against the combined node's global values.
     private static func componentExpansion(
         at index: Int,
+        page: EdgePage,
         context: ComponentExpansionContext
-    ) async throws -> ComponentExpansion {
-        guard let store = context.components[context.instances[index]] else {
-            throw StorageError.invalidInput(message: "A component store is missing.")
-        }
-        let edges = try await store.edges(node: context.job.componentIDs[index])
+    ) throws -> ComponentExpansion {
+        let edges = page.edges
         guard let first = edges.first, edges.allSatisfy({ $0.cost == first.cost }) else {
             throw StorageError.invalidInput(
                 message: "Component edges are empty or have inconsistent costs."
             )
         }
-        let accepted = edges.filter {
-            $0.hasSameGlobals(
-                instance: context.instances[index],
-                previousState: context.combined.nodes[index].properties,
-                globals: context.globals,
-                arrangement: context.arrangement
-            )
-        }
-        let ids = try await store.ids(nodes: accepted.map(\.target))
-        guard ids.count == accepted.count else {
-            throw StorageError.corruptedStore(message: "The component store returned an incorrect ID count.")
-        }
-        let targets = try zip(accepted, ids)
-            .map { edge, id in
-                guard let id else {
-                    throw StorageError.corruptedStore(
-                        message: "An edge target is missing from its component store."
+        let targets =
+            edges.filter {
+                Edge(target: $0.target.node, cost: $0.cost)
+                    .hasSameGlobals(
+                        instance: context.instances[index],
+                        previousState: context.combined.nodes[index].properties,
+                        globals: context.globals,
+                        arrangement: context.arrangement
                     )
-                }
-                return ComponentTarget(
-                    scoped: ScopedNode(instance: context.instances[index], node: edge.target),
-                    id: id
+            }
+            .map {
+                ComponentTarget(
+                    scoped: ScopedNode(instance: context.instances[index], node: $0.target.node),
+                    id: $0.target.id
                 )
             }
         return ComponentExpansion(cost: first.cost, targets: targets)
@@ -293,30 +283,22 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
             repeat {
                 try Task.checkCancellation()
                 let page = try await store.initialNodes(after: cursor, limit: 1024)
-                let reachable = try page.items.lazy.map(\.node)
-                    .filter { node in
-                        try node.properties.allSatisfy { property in
-                            guard let name = mapping[property.key],
-                                self.arrangement.globalVariables.contains(name)
-                            else {
-                                return true
-                            }
-                            guard let value = self.arrangement.startState[name] else {
-                                throw StorageError.invalidInput(
-                                    message: "An initial global value is missing."
-                                )
-                            }
-                            return property.value == value
+                let reachable = try page.items.filter { view in
+                    try view.node.properties.allSatisfy { property in
+                        guard let name = mapping[property.key],
+                            self.arrangement.globalVariables.contains(name)
+                        else {
+                            return true
                         }
+                        guard let value = self.arrangement.startState[name] else {
+                            throw StorageError.invalidInput(
+                                message: "An initial global value is missing."
+                            )
+                        }
+                        return property.value == value
                     }
-                for id in try await store.ids(nodes: reachable) {
-                    guard let id else {
-                        throw StorageError.corruptedStore(
-                            message: "An initial component node has no identifier."
-                        )
-                    }
-                    ids.append(id)
                 }
+                ids.append(contentsOf: reachable.map(\.id))
                 cursor = page.nextCursor
             } while cursor != nil
             factors.append(ids)
@@ -360,14 +342,15 @@ actor StoreJobProcessor<Store: KripkeStructureStore> {
                 guard let expansion = try await group.next() else { break }
                 inFlight -= 1
                 try Task.checkCancellation()
-                let ids = try await self.output.addEdges(node: expansion.source, edges: expansion.edges)
-                guard ids.count == expansion.successors.count else {
+                let targets = try await self.output.addEdges(node: expansion.source, edges: expansion.edges)
+                guard targets.count == expansion.successors.count else {
                     throw StorageError.corruptedStore(
                         message: "The store returned an incorrect target ID count."
                     )
                 }
-                for (id, componentIDs) in zip(ids, expansion.successors) where scheduled.insert(id).inserted {
-                    pending.append(PendingJob(outputID: id, componentIDs: componentIDs))
+                for (target, componentIDs) in zip(targets, expansion.successors)
+                where scheduled.insert(target.id).inserted {
+                    pending.append(PendingJob(outputID: target.id, componentIDs: componentIDs))
                 }
                 self.progress.report(pending: pending.count, inFlight: inFlight, processed: jobsProcessed)
             }

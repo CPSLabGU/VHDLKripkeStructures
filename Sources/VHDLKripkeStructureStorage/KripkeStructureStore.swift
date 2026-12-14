@@ -26,7 +26,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
     @discardableResult
-    func addEdges(node: UUID, edges: [Edge]) async throws -> [UUID]
+    func addEdges(node: UUID, edges: [Edge]) async throws -> [NodeView]
 
     /// Add edges to multiple nodes.
     ///
@@ -42,7 +42,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
     @discardableResult
-    func addEdges(nodes: [UUID], edges: [[Edge]]) async throws -> [[UUID]]
+    func addEdges(nodes: [UUID], edges: [[Edge]]) async throws -> [[NodeView]]
 
     /// Add a single node to the store if it doesn't exist.
     ///
@@ -71,7 +71,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``.
     @discardableResult
-    func addNodes(nodes: [Node]) async throws -> [UUID]
+    func addNodes(nodes: [Node]) async throws -> [NodeView]
 
     /// Add multiple nodes and their corresponding edges to the store.
     ///
@@ -82,7 +82,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``, ``Edge``.
     @discardableResult
-    func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws -> [UUID]
+    func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws -> [NodeView]
 
     /// Retrieve the number of edges for a given node.
     ///
@@ -106,7 +106,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: The edges for the specified node.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
-    func edges(node: UUID) async throws -> [Edge]
+    func edges(node: UUID) async throws -> EdgePage
 
     /// Retrieve all edges for the given nodes.
     ///
@@ -114,7 +114,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: The edges for the specified nodes.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Edge``.
-    func edges(nodes: [UUID]) async throws -> [[Edge]]
+    func edges(nodes: [UUID]) async throws -> [EdgePage]
 
     /// Read source edge lists, continuing after `cursor` when provided.
     ///
@@ -128,7 +128,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: A page of edges after the specified cursor.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``EdgeView``, ``StoreCursor``, ``StorePage``.
-    func edges(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<EdgeView>
+    func edges(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<EdgePage>
 
     /// Check if a node exists in the store.
     ///
@@ -199,7 +199,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: The node corresponding to the given UUID.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``.
-    func node(id: UUID) async throws -> Node
+    func node(id: UUID) async throws -> NodeView
 
     /// Retrieve nodes by their UUIDs.
     ///
@@ -207,7 +207,7 @@ public protocol KripkeStructureStore: Sendable {
     /// - Returns: The nodes corresponding to the given UUIDs.
     /// - Throws: An error if the operation fails.
     /// - SeeAlso: ``Node``.
-    func nodes(ids: [UUID]) async throws -> [Node]
+    func nodes(ids: [UUID]) async throws -> [NodeView]
 
     /// Read nodes, continuing after `cursor` when provided.
     ///

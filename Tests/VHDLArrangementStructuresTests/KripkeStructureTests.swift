@@ -349,7 +349,7 @@ struct KripkeStructureTests {  // swiftlint:disable:this type_body_length
                     components: [.pingPong(): store]
                 )
             )
-            let nodes = try await store.nodes(ids: input.nodeIDs[0])
+            let nodes = try await store.nodes(ids: input.nodeIDs[0]).map(\.node)
             var result: [Node: Set<Node>] = [:]
             for (index, node) in nodes.enumerated() {
                 let start = Int(input.edgeStarts[index])
@@ -409,9 +409,13 @@ struct KripkeStructureTests {  // swiftlint:disable:this type_body_length
             properties: [.x: .bit(value: .high)]
         )
         let edge = Edge(target: second, cost: .read)
-        let ids = try await store.addNodesAndEdges(nodes: [first, second], edges: [[edge], []])
+        let ids = try await store.addNodesAndEdges(nodes: [first, second], edges: [[edge], []]).map(\.id)
         try await store.makeInitial(node: ids[0])
-        #expect(try await store.edges(node: ids[0]) == [edge])
+        let edges = try await store.edges(node: ids[0]).edges
+            .map {
+                Edge(target: $0.target.node, cost: $0.cost)
+            }
+        #expect(edges == [edge])
         #expect(try await store.isInitial(node: ids[0]))
 
         let actual = try await KripkeStructure(store: store, pageSize: 1)

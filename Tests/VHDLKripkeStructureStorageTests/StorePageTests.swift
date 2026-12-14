@@ -29,7 +29,7 @@ struct StorePageTests {
             nextState: state,
             properties: [property: .integer(value: 0)]
         )
-        let view = EdgeView(node: source, nodeId: UUID(), edges: [])
+        let view = EdgePage(node: NodeView(id: UUID(), node: source), edges: [])
         let edgePage = StorePage(items: [view], nextCursor: nil)
         #expect(edgePage.items == [view])
         #expect(edgePage.nextCursor == nil)

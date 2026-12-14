@@ -177,7 +177,7 @@ actor JobProcessor<Store: KripkeStructureStore> {
         print("...Done! Found \(initialCount) initial nodes.")
         print("Folding Kripke structures together...")
         let initialNodeIDs = try await self.store.addNodes(nodes: Array(initialNodes))
-        try await self.store.makeInitial(nodes: initialNodeIDs)
+        try await self.store.makeInitial(nodes: initialNodeIDs.map(\.id))
         var dispatchedNodes: Set<Node> = []
         var lastProgressUpdate = -Double.infinity
         var jobsProcessed = 0

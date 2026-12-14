@@ -141,7 +141,7 @@ struct SQLiteStoreJSONLinesTests {
         let edgeLists = nodes.indices.map { index in
             [self.edge(nodes[(index + 1) % nodes.count], cost: UInt(index % 3 + 1))]
         }
-        let ids = try await source.addNodesAndEdges(nodes: nodes, edges: edgeLists)
+        let ids = try await source.addNodesAndEdges(nodes: nodes, edges: edgeLists).map(\.id)
         try await source.makeInitial(nodes: ids)
         try await source.writeJSONLines(to: file)
         let restored = try await SQLiteStore(contentsOfJSONLines: file)
@@ -149,10 +149,11 @@ struct SQLiteStoreJSONLinesTests {
         #expect(try await restored.initialNodeCount == nodes.count)
         #expect(try await restored.edgeCount == nodes.count)
         #expect(try await restored.ids(nodes: nodes) == ids.map { Optional($0) })
-        #expect(try await restored.nodes(ids: ids) == nodes)
+        #expect(try await restored.nodes(ids: ids).map(\.node) == nodes)
         for index in ids.indices {
             #expect(try await restored.isInitial(node: ids[index]))
-            #expect(Set(try await restored.edges(node: ids[index])) == Set(edgeLists[index]))
+            let edges = try await restored.edges(node: ids[index]).legacyEdges
+            #expect(Set(edges) == Set(edgeLists[index]))
         }
         await restored.close()
     }
@@ -258,7 +259,7 @@ struct SQLiteStoreJSONLinesTests {
         let source = try SQLiteStore()
         let first = try self.node(0)
         let target = try self.node(1)
-        let ids = try await source.addNodesAndEdges(nodes: [first], edges: [[self.edge(target)]])
+        let ids = try await source.addNodesAndEdges(nodes: [first], edges: [[self.edge(target)]]).map(\.id)
         try await source.makeInitial(nodes: ids)
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -280,7 +281,7 @@ struct SQLiteStoreJSONLinesTests {
         let restored = try await SQLiteStore(contentsOfJSONLines: file, decoder: decoder)
         #expect(try await restored.id(node: first) == ids[0])
         #expect(try await restored.isInitial(node: ids[0]))
-        #expect(try await restored.edges(node: ids[0]) == [self.edge(target)])
+        #expect(try await restored.edges(node: ids[0]).legacyEdges == [self.edge(target)])
         await restored.close()
         await source.close()
     }

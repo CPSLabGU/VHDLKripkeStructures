@@ -8,10 +8,8 @@ import VHDLParsing
 private struct StoreGPUComponentSource {
     /// The source node.
     let node: Node
-    /// The source's outgoing edges.
-    let edges: [Edge]
-    /// Stored target IDs aligned with `edges`.
-    let targets: [UUID?]
+    /// The source's outgoing edges with stored target IDs.
+    let edges: [EdgeView]
     /// The source component instance.
     let instance: LLFSMInstance
     /// External signal definitions for the source instance.
@@ -24,16 +22,6 @@ private struct StoreGPUComponentSource {
     let instanceIndex: Int
     /// The source node's local index.
     let localIndex: Int
-}
-
-/// A component source decoded from raw SQLite payloads.
-private struct StoreGPUDecodedSource: Sendable {
-    /// The source node.
-    let node: Node
-    /// The source's outgoing edges.
-    let edges: [Edge]
-    /// Stored target IDs aligned with `edges`.
-    let targets: [UUID]
 }
 
 /// Shared values used while encoding all component sources.
@@ -261,82 +249,31 @@ struct StoreGPUInput: Sendable {
         let externals = context.arrangement.externals(instance: instance)
         let mapping = context.arrangement.externalMappings[instance.name] ?? [:]
         let reverse = context.arrangement.reverseExternalMappings[instance.name]
-        if let sqlite = store as? SQLiteStore {
-            var sequence: Int64 = 0
-            var start = 0
-            while start < count {
-                try Task.checkCancellation()
-                let page = try await sqlite.rawAdjacency(after: sequence, limit: min(4096, count - start))
-                let end = start + page.sources.count
-                guard !page.sources.isEmpty, end <= count,
-                    page.sources.map(\.id).elementsEqual(self.nodeIDs[index][start..<end])
-                else {
-                    throw StorageError.corruptedStore(message: "Component store changed during GPU setup.")
-                }
-                let sources = try await page.sources.orderedChunkMap(minimumChunk: 16) { chunk in
-                    let decoder = SQLiteStore.makeDecoder()
-                    var costs: [Data: Cost] = [:]
-                    return try chunk.map { raw in
-                        let edges = try zip(raw.targetPayloads, raw.costs)
-                            .map { payload, costData in
-                                let cost = try costs[costData] ?? decoder.decode(Cost.self, from: costData)
-                                costs[costData] = cost
-                                return Edge(target: try decoder.decode(Node.self, from: payload), cost: cost)
-                            }
-                        return StoreGPUDecodedSource(
-                            node: try decoder.decode(Node.self, from: raw.payload),
-                            edges: edges,
-                            targets: raw.targets
-                        )
-                    }
-                }
-                for (offset, source) in sources.enumerated() {
-                    try self.encode(
-                        StoreGPUComponentSource(
-                            node: source.node,
-                            edges: source.edges,
-                            targets: source.targets,
-                            instance: instance,
-                            externals: externals,
-                            mapping: mapping,
-                            reverse: reverse,
-                            instanceIndex: index,
-                            localIndex: start + offset
-                        ),
-                        context: &context
-                    )
-                }
-                sequence = page.last
-                encoded += end - start
-                await progress("Encoding component nodes", encoded, total)
-                start = end
-            }
-            return true
-        }
+        let sqlite = store as? SQLiteStore
+        var sequence: Int64 = 0
         var start = 0
         while start < count {
             try Task.checkCancellation()
-            let end = start + min(32, count - start)
-            let ids = Array(self.nodeIDs[index][start..<end])
-            let nodes = try await store.nodes(ids: ids)
-            let edges = try await store.edges(nodes: ids)
-            guard nodes.count == ids.count, edges.count == ids.count else {
-                throw StorageError.corruptedStore(message: "Incorrect component page size.")
+            let pages: [EdgePage]
+            if let sqlite {
+                let raw = try await sqlite.rawAdjacency(after: sequence, limit: min(4096, count - start))
+                sequence = raw.last
+                pages = try await Self.decode(raw.sources)
+            } else {
+                let ids = Array(self.nodeIDs[index][start..<(start + min(1024, count - start))])
+                pages = try await store.edges(nodes: ids)
             }
-            let allTargets = try await store.ids(nodes: edges.flatMap { $0.map(\.target) })
-            guard allTargets.count == edges.reduce(0, { $0 + $1.count }) else {
-                throw StorageError.corruptedStore(message: "Incorrect component target ID count.")
+            let end = start + pages.count
+            guard !pages.isEmpty, end <= count,
+                pages.map(\.node.id).elementsEqual(self.nodeIDs[index][start..<end])
+            else {
+                throw StorageError.corruptedStore(message: "Component store changed during GPU setup.")
             }
-            var targetStart = 0
-            for offset in nodes.indices {
-                let targetEnd = targetStart + edges[offset].count
-                let targets = Array(allTargets[targetStart..<targetEnd])
-                targetStart = targetEnd
+            for (offset, page) in pages.enumerated() {
                 try self.encode(
                     StoreGPUComponentSource(
-                        node: nodes[offset],
-                        edges: edges[offset],
-                        targets: targets,
+                        node: page.node.node,
+                        edges: page.edges,
                         instance: instance,
                         externals: externals,
                         mapping: mapping,
@@ -352,6 +289,26 @@ struct StoreGPUInput: Sendable {
             start = end
         }
         return true
+    }
+
+    /// Decode raw SQLite adjacency lists on all cores.
+    private static func decode(_ sources: [SQLiteRawAdjacency]) async throws -> [EdgePage] {
+        try await sources.orderedChunkMap(minimumChunk: 16) { chunk in
+            let decoder = SQLiteStore.makeDecoder()
+            var costs: [Data: Cost] = [:]
+            return try chunk.map { raw in
+                var edges: [EdgeView] = []
+                edges.reserveCapacity(raw.targets.count)
+                for (target, (payload, costData)) in zip(raw.targets, zip(raw.targetPayloads, raw.costs)) {
+                    let cost = try costs[costData] ?? decoder.decode(Cost.self, from: costData)
+                    costs[costData] = cost
+                    let node = try decoder.decode(Node.self, from: payload)
+                    edges.append(EdgeView(target: NodeView(id: target, node: node), cost: cost))
+                }
+                let node = try decoder.decode(Node.self, from: raw.payload)
+                return EdgePage(node: NodeView(id: raw.id, node: node), edges: edges)
+            }
+        }
     }
 
     /// Encode one component source's transitions and global contributions.
@@ -372,35 +329,35 @@ struct StoreGPUInput: Sendable {
         self.edgeCounts[nodeOffset] = UInt32(source.edges.count)
         self.maxEdges = max(self.maxEdges, source.edges.count)
         if source.instanceIndex == 0 { self.leadCosts[source.localIndex] = source.edges.first?.cost }
-        for (edge, targetID) in zip(source.edges, source.targets) {
-            try self.encodeEdge(edge, targetID: targetID, source: source, context: &context)
+        for edge in source.edges {
+            try self.encodeEdge(edge, source: source, context: &context)
         }
         try self.encodeContributions(source, offset: nodeOffset, context: &context)
     }
 
     /// Encode one edge's static validity and global constraints.
     private mutating func encodeEdge(
-        _ edge: Edge,
-        targetID: UUID?,
+        _ edge: EdgeView,
         source: StoreGPUComponentSource,
         context: inout StoreGPUEncodingContext
     ) throws {
-        guard let targetID, let target = self.indices[source.instanceIndex][targetID] else {
+        guard let target = self.indices[source.instanceIndex][edge.target.id] else {
             throw StorageError.corruptedStore(message: "Component edge target is missing.")
         }
+        let targetNode = edge.target.node
         let constraintStart = self.constraintGlobals.count
         var valid = true
-        for (name, value) in edge.target.properties {
+        for (name, value) in targetNode.properties {
             guard let external = source.externals[name] else { continue }
             let matchesPrevious =
-                (edge.target.type == .read && external.mode == .output)
-                || (edge.target.type == .write && external.mode == .input)
+                (targetNode.type == .read && external.mode == .output)
+                || (targetNode.type == .write && external.mode == .input)
             if matchesPrevious {
                 guard let previous = source.node.properties[name] else {
                     throw StorageError.invalidInput(message: "Previous external value is missing.")
                 }
                 valid = valid && value == previous
-            } else if edge.target.type == .read {
+            } else if targetNode.type == .read {
                 guard let global = source.reverse?[name] else {
                     throw StorageError.invalidInput(message: "External mapping is missing.")
                 }

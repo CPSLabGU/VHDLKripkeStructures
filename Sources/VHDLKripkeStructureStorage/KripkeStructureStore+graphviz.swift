@@ -46,49 +46,34 @@ extension KripkeStructureStore {
         defer { try? handle.close() }
         let header = Data("digraph {\n".utf8)
         handle.write(header)
-        var nodesCursor: StoreCursor?
-        var baseIndex = 0
+        var initialCursor: StoreCursor?
+        var initialIDs: Set<UUID> = []
         repeat {
-            let page = try await self.nodes(after: nodesCursor, limit: 1024)
-            var nodes: [String] = []
-            nodes.reserveCapacity(page.items.count)
-            let ids = try await self.ids(nodes: page.items.map(\.node))
-            for (index, view) in page.items.enumerated() {
-                let value = index + baseIndex
-                let node = view.node.graphviz
-                let nodeStr = "\"\(value)\" [style=rounded shape=record label=\"\(node)\"]"
-                guard let id = ids[index] else {
-                    throw StorageError.corruptedStore(
-                        message: "Failed to retrieve ID for node at index \(index)"
-                    )
-                }
-                guard try await self.isInitial(node: id) else {
-                    nodes.append(nodeStr)
-                    continue
-                }
-                nodes.append("\"\(value)-0\" [shape=point]\n\(nodeStr)\n\"\(value)-0\" -> \"\(value)\"")
-            }
-            handle.write(Data(nodes.joined(separator: "\n").indent(amount: 1).utf8))
-            baseIndex += page.items.count
-            nodesCursor = page.nextCursor
-        } while nodesCursor != nil
+            let page = try await self.initialNodes(after: initialCursor, limit: 1024)
+            initialIDs.formUnion(page.items.map(\.id))
+            initialCursor = page.nextCursor
+        } while initialCursor != nil
         var edgesCursor: StoreCursor?
         repeat {
-            let page = try await self.edges(after: edgesCursor, limit: 128)
-            var edgeStrs: [String] = []
-            edgeStrs.reserveCapacity(page.items.reduce(0) { $0 + $1.edges.count })
+            let page = try await self.edges(after: edgesCursor, limit: 1024)
+            var lines: [String] = []
+            lines.reserveCapacity(page.items.reduce(0) { $0 + $1.edges.count + 1 })
             for view in page.items {
+                let id = view.node.id
+                let nodeStr = "\"\(id)\" [style=rounded shape=record label=\"\(view.node.node.graphviz)\"]"
+                if initialIDs.contains(id) {
+                    lines.append("\"\(id)-0\" [shape=point]\n\(nodeStr)\n\"\(id)-0\" -> \"\(id)\"")
+                } else {
+                    lines.append(nodeStr)
+                }
                 for edge in view.edges {
-                    guard let target = try await self.id(node: edge.target) else {
-                        throw StorageError.corruptedStore(message: "Missing node in store.")
-                    }
-                    edgeStrs.append("\"\(view.nodeId)\" -> \"\(target)\" [label=\(edge.cost.graphviz)]")
+                    lines.append("\"\(id)\" -> \"\(edge.target.id)\" [label=\(edge.cost.graphviz)]")
                 }
             }
-            handle.write(Data(edgeStrs.joined(separator: "\n").indent(amount: 1).utf8))
+            handle.write(Data((lines.joined(separator: "\n").indent(amount: 1) + "\n").utf8))
             edgesCursor = page.nextCursor
         } while edgesCursor != nil
-        handle.write(Data("\n}\n".utf8))
+        handle.write(Data("}\n".utf8))
     }
 
     // swiftlint:enable cyclomatic_complexity function_body_length

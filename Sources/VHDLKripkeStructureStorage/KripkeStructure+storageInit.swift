@@ -20,12 +20,15 @@ extension KripkeStructure {
         }
         var edgesCursor: StoreCursor?
         var edges: [Node: [Edge]] = [:]
+        var nodes: [Node] = []
         repeat {
             let page = try await store.edges(after: edgesCursor, limit: pageSize)
             for view in page.items {
-                guard edges.updateValue(view.edges, forKey: view.node) == nil else {
+                let list = view.edges.map { Edge(target: $0.target.node, cost: $0.cost) }
+                guard edges.updateValue(list, forKey: view.node.node) == nil else {
                     throw StorageError.corruptedStore(message: "Duplicate edge source returned by store.")
                 }
+                nodes.append(view.node.node)
             }
             edgesCursor = page.nextCursor
         } while edgesCursor != nil
@@ -36,13 +39,6 @@ extension KripkeStructure {
             initialNodes.formUnion(page.items.map(\.node))
             initialNodesCursor = page.nextCursor
         } while initialNodesCursor != nil
-        var nodesCursor: StoreCursor?
-        var nodes: [Node] = []
-        repeat {
-            let page = try await store.nodes(after: nodesCursor, limit: pageSize)
-            nodes += page.items.map(\.node)
-            nodesCursor = page.nextCursor
-        } while nodesCursor != nil
         self.init(nodes: nodes, edges: edges, initialStates: initialNodes)
     }
 

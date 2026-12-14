@@ -60,19 +60,19 @@ struct StoreOnlyTestStore: KripkeStructureStore {
     }
 
     /// Forward point adjacency reads.
-    func edges(node: UUID) async throws -> [Edge] {
+    func edges(node: UUID) async throws -> EdgePage {
         try self.read()
         return try await self.backing.edges(node: node)
     }
 
     /// Forward batched point adjacency reads.
-    func edges(nodes: [UUID]) async throws -> [[Edge]] {
+    func edges(nodes: [UUID]) async throws -> [EdgePage] {
         try self.read()
         return try await self.backing.edges(nodes: nodes)
     }
 
     /// Reject whole-graph adjacency traversal.
-    func edges(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<EdgeView> {
+    func edges(after cursor: StoreCursor?, limit: Int) async throws -> StorePage<EdgePage> {
         throw StorageError.invalidInput(message: "Whole-graph edge reads are forbidden.")
     }
 
@@ -107,13 +107,13 @@ struct StoreOnlyTestStore: KripkeStructureStore {
     }
 
     /// Forward point component payload reads.
-    func nodes(ids: [UUID]) async throws -> [Node] {
+    func nodes(ids: [UUID]) async throws -> [NodeView] {
         try self.read()
         return try await self.backing.nodes(ids: ids)
     }
 
     /// Forward component point-node reads.
-    func node(id: UUID) async throws -> Node {
+    func node(id: UUID) async throws -> NodeView {
         try self.read()
         return try await self.backing.node(id: id)
     }
@@ -141,25 +141,25 @@ struct StoreOnlyTestStore: KripkeStructureStore {
     }
 
     /// Forward output batch insertion.
-    func addNodes(nodes: [Node]) async throws -> [UUID] {
+    func addNodes(nodes: [Node]) async throws -> [NodeView] {
         try self.write()
         return try await self.backing.addNodes(nodes: nodes)
     }
 
     /// Forward atomic output graph batches.
-    func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws -> [UUID] {
+    func addNodesAndEdges(nodes: [Node], edges: [[Edge]]) async throws -> [NodeView] {
         try self.write()
         return try await self.backing.addNodesAndEdges(nodes: nodes, edges: edges)
     }
 
     /// Forward output adjacency writes.
-    func addEdges(node: UUID, edges: [Edge]) async throws -> [UUID] {
+    func addEdges(node: UUID, edges: [Edge]) async throws -> [NodeView] {
         try self.write()
         return try await self.backing.addEdges(node: node, edges: edges)
     }
 
     /// Forward output adjacency batches.
-    func addEdges(nodes: [UUID], edges: [[Edge]]) async throws -> [[UUID]] {
+    func addEdges(nodes: [UUID], edges: [[Edge]]) async throws -> [[NodeView]] {
         try self.write()
         return try await self.backing.addEdges(nodes: nodes, edges: edges)
     }

@@ -56,11 +56,7 @@ extension SQLiteStore {
 
     /// Read nodes in insertion order.
     public func nodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<NodeView> {
-        let page = try self.readPage(after: cursor, limit: limit, initial: false)
-        return StorePage(
-            items: page.items.map { NodeView(id: $0.nodeId, node: $0.node) },
-            nextCursor: page.nextCursor
-        )
+        try self.readPage(after: cursor, limit: limit, initial: false)
     }
 
     /// Read node IDs in insertion order after `sequence` without decoding payloads.
@@ -131,22 +127,16 @@ extension SQLiteStore {
 
     /// Read initial nodes in insertion order.
     public func initialNodes(after cursor: StoreCursor?, limit: Int) throws -> StorePage<NodeView> {
-        let page = try self.readPage(after: cursor, limit: limit, initial: true)
-        let views = page.items.map { NodeView(id: $0.nodeId, node: $0.node) }
-        return StorePage(items: views, nextCursor: page.nextCursor)
+        try self.readPage(after: cursor, limit: limit, initial: true)
     }
 
     /// Read complete adjacency lists for at most `limit` nodes, including nodes with no outgoing edges.
-    public func edges(after cursor: StoreCursor?, limit: Int) throws -> StorePage<EdgeView> {
+    public func edges(after cursor: StoreCursor?, limit: Int) throws -> StorePage<EdgePage> {
         let database = try self.database
         let page = try self.readPage(after: cursor, limit: limit, initial: false)
         return StorePage(
             items: try page.items.map {
-                EdgeView(
-                    node: $0.node,
-                    nodeId: $0.nodeId,
-                    edges: try self.readEdges($0.nodeId, database: database)
-                )
+                EdgePage(node: $0, edges: try self.readEdges($0.id, database: database))
             },
             nextCursor: page.nextCursor
         )
@@ -157,7 +147,7 @@ extension SQLiteStore {
         after cursor: StoreCursor?,
         limit: Int,
         initial: Bool
-    ) throws -> StorePage<EdgeView> {
+    ) throws -> StorePage<NodeView> {
         guard limit > 0 else {
             throw StorageError.invalidInput(message: "Limit must be positive.")
         }
@@ -169,15 +159,14 @@ extension SQLiteStore {
                 + "sequence > ? ORDER BY sequence LIMIT ?",
             [.integer(sequence), .integer(Int64(limit))]
         ) { statement in
-            var items: [EdgeView] = []
+            var items: [NodeView] = []
             var lastSequence = sequence
             while try database.next(statement) {
                 lastSequence = sqlite3_column_int64(statement, 0)
                 items.append(
-                    EdgeView(
-                        node: try self.decoder.decode(Node.self, from: database.data(statement, column: 2)),
-                        nodeId: try database.uuid(statement, column: 1),
-                        edges: []
+                    NodeView(
+                        id: try database.uuid(statement, column: 1),
+                        node: try self.decoder.decode(Node.self, from: database.data(statement, column: 2))
                     )
                 )
             }

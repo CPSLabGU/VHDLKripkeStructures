@@ -1,22 +1,20 @@
-import Foundation
 import VHDLKripkeStructures
 
-/// An ordered outgoing edge list associated with its source node.
+/// A view representing an outgoing edge from a source node to a target node.
 public struct EdgeView: Equatable, Hashable, Codable, Sendable {
+    /// The target node of the edge.
+    public let target: NodeView
 
-    /// The source node.
-    public let node: Node
+    /// The cost associated with traversing this edge.
+    public let cost: Cost
 
-    /// The identifier of the source node in the store.
-    public let nodeId: UUID
-
-    /// The source node's outgoing edges, in transition order.
-    public let edges: [Edge]
-    /// Create an edge view for a source node and its outgoing edges.
+    /// Creates a new edge view.
+    /// - Parameters:
+    ///   - target: The target node.
+    ///   - cost: The cost associated with traversing this edge.
     @inlinable
-    public init(node: Node, nodeId: UUID, edges: [Edge]) {
-        self.node = node
-        self.nodeId = nodeId
-        self.edges = edges
+    public init(target: NodeView, cost: Cost) {
+        self.target = target
+        self.cost = cost
     }
 }
