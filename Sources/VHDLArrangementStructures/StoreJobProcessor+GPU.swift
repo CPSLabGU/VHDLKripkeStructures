@@ -6,18 +6,34 @@ extension StoreJobProcessor {
     /// Attempt GPU folding without changing the pending CPU jobs if preparation is unsupported.
     func expandGPU(pending: [PendingJob]) async throws -> Bool {
         guard !pending.isEmpty else { return true }
-        guard MTLCreateSystemDefaultDevice() != nil,
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            self.progress.phase("No Metal device available; falling back to CPU.")
+            return false
+        }
+        self.progress.phase("Reading component node IDs for GPU tables...")
+        guard
             var input = try await StoreGPUInput.prepare(
                 arrangement: self.arrangement,
                 components: self.components,
                 progress: { encoded, total in
                     await self.reportGPUPreparation(encoded: encoded, total: total)
                 }
-            ),
-            let expander = GPUFrontierExpander(storeInput: input)
-        else { return false }
+            )
+        else {
+            self.progress.phase("Arrangement exceeds GPU key limits; falling back to CPU.")
+            return false
+        }
+        self.progress.phase("Compiling GPU kernels...")
+        guard let expander = GPUFrontierExpander(storeInput: input) else {
+            self.progress.phase("GPU kernel setup failed; falling back to CPU.")
+            return false
+        }
         let keys = pending.compactMap { input.key(ids: $0.componentIDs) }
-        guard keys.count == pending.count else { return false }
+        guard keys.count == pending.count else {
+            self.progress.phase("Initial nodes cannot be packed for the GPU; falling back to CPU.")
+            return false
+        }
+        self.progress.phase("Exploring on the GPU...")
         input.releaseShaderTables()
         let sink = StoreGPUOutput(
             arrangement: self.arrangement,
