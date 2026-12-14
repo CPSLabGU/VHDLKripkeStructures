@@ -335,6 +335,35 @@ struct KripkeStructureTests {  // swiftlint:disable:this type_body_length
         #expect(prepared.key(ids: [UUID()]) == nil)
     }
 
+    /// The SQLite raw-payload preparation path must encode the same adjacency as the generic path.
+    @Test("SQLite GPU preparation matches generic store preparation.")
+    func testSQLiteStoreGPUInput() async throws {
+        let memory = InMemoryStore()
+        let sqlite = try SQLiteStore()
+        try await memory.load(structure: .pingPong)
+        try await sqlite.load(structure: .pingPong)
+        func adjacency(_ store: any KripkeStructureStore) async throws -> [Node: Set<Node>] {
+            let input = try #require(
+                try await StoreGPUInput.prepare(
+                    arrangement: .pingPongArrangement,
+                    components: [.pingPong(): store]
+                )
+            )
+            let nodes = try await store.nodes(ids: input.nodeIDs[0])
+            var result: [Node: Set<Node>] = [:]
+            for (index, node) in nodes.enumerated() {
+                let start = Int(input.edgeStarts[index])
+                let targets = input.edgeTargets[start..<start + Int(input.edgeCounts[index])]
+                result[node] = Set(targets.map { nodes[Int($0)] })
+            }
+            return result
+        }
+        let expected = try await adjacency(memory)
+        #expect(!expected.isEmpty)
+        #expect(try await adjacency(sqlite) == expected)
+        await sqlite.close()
+    }
+
     /// Verify the store-only builder handles empty initials and checks inputs before resetting output.
     @Test("Store-only construction handles empty initials and missing component stores.")
     func testStoreOnlyEmptyAndMissingComponents() async throws {

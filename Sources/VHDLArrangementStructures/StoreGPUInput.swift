@@ -26,6 +26,16 @@ private struct StoreGPUComponentSource {
     let localIndex: Int
 }
 
+/// A component source decoded from raw SQLite payloads.
+private struct StoreGPUDecodedSource: Sendable {
+    /// The source node.
+    let node: Node
+    /// The source's outgoing edges.
+    let edges: [Edge]
+    /// Stored target IDs aligned with `edges`.
+    let targets: [UUID]
+}
+
 /// Shared values used while encoding all component sources.
 private struct StoreGPUEncodingContext {
     /// The arrangement being packed.
@@ -251,6 +261,58 @@ struct StoreGPUInput: Sendable {
         let externals = context.arrangement.externals(instance: instance)
         let mapping = context.arrangement.externalMappings[instance.name] ?? [:]
         let reverse = context.arrangement.reverseExternalMappings[instance.name]
+        if let sqlite = store as? SQLiteStore {
+            var sequence: Int64 = 0
+            var start = 0
+            while start < count {
+                try Task.checkCancellation()
+                let page = try await sqlite.rawAdjacency(after: sequence, limit: min(4096, count - start))
+                let end = start + page.sources.count
+                guard !page.sources.isEmpty, end <= count,
+                    page.sources.map(\.id).elementsEqual(self.nodeIDs[index][start..<end])
+                else {
+                    throw StorageError.corruptedStore(message: "Component store changed during GPU setup.")
+                }
+                let sources = try await page.sources.orderedChunkMap(minimumChunk: 16) { chunk in
+                    let decoder = SQLiteStore.makeDecoder()
+                    var costs: [Data: Cost] = [:]
+                    return try chunk.map { raw in
+                        let edges = try zip(raw.targetPayloads, raw.costs)
+                            .map { payload, costData in
+                                let cost = try costs[costData] ?? decoder.decode(Cost.self, from: costData)
+                                costs[costData] = cost
+                                return Edge(target: try decoder.decode(Node.self, from: payload), cost: cost)
+                            }
+                        return StoreGPUDecodedSource(
+                            node: try decoder.decode(Node.self, from: raw.payload),
+                            edges: edges,
+                            targets: raw.targets
+                        )
+                    }
+                }
+                for (offset, source) in sources.enumerated() {
+                    try self.encode(
+                        StoreGPUComponentSource(
+                            node: source.node,
+                            edges: source.edges,
+                            targets: source.targets,
+                            instance: instance,
+                            externals: externals,
+                            mapping: mapping,
+                            reverse: reverse,
+                            instanceIndex: index,
+                            localIndex: start + offset
+                        ),
+                        context: &context
+                    )
+                }
+                sequence = page.last
+                encoded += end - start
+                await progress("Encoding component nodes", encoded, total)
+                start = end
+            }
+            return true
+        }
         var start = 0
         while start < count {
             try Task.checkCancellation()

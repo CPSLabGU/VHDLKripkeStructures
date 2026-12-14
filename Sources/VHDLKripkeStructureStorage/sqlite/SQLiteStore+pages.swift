@@ -2,6 +2,20 @@ import CSQLite
 import Foundation
 import VHDLKripkeStructures
 
+/// A stored source and its outgoing edges as undecoded payloads.
+package struct SQLiteRawAdjacency: Sendable {
+    /// The source node ID.
+    package let id: UUID
+    /// The encoded source node.
+    package let payload: Data
+    /// Target node IDs, aligned with `targetPayloads` and `costs`.
+    package let targets: [UUID]
+    /// Encoded target nodes.
+    package let targetPayloads: [Data]
+    /// Encoded edge costs.
+    package let costs: [Data]
+}
+
 /// Indexed keyset pagination without whole-graph collections.
 extension SQLiteStore {
     /// The number of nodes in the store.
@@ -64,6 +78,55 @@ extension SQLiteStore {
             }
             return (ids, last)
         }
+    }
+
+    /// Read undecoded sources and adjacency lists in insertion order after `sequence`.
+    ///
+    /// Targets are returned by stored ID, so callers need no value lookups and can decode payloads
+    /// concurrently with ``makeDecoder()``.
+    package func rawAdjacency(
+        after sequence: Int64,
+        limit: Int
+    ) throws -> (sources: [SQLiteRawAdjacency], last: Int64) {
+        let database = try self.database
+        let (rows, last) = try database.statement(
+            "SELECT sequence, id, payload FROM nodes WHERE sequence > ? ORDER BY sequence LIMIT ?",
+            [.integer(sequence), .integer(Int64(limit))]
+        ) { statement in
+            var rows: [(id: UUID, payload: Data)] = []
+            var last = sequence
+            while try database.next(statement) {
+                last = sqlite3_column_int64(statement, 0)
+                rows.append(
+                    (try database.uuid(statement, column: 1), try database.data(statement, column: 2))
+                )
+            }
+            return (rows, last)
+        }
+        let sources = try rows.map { row in
+            try database.statement(
+                "SELECT edges.target, nodes.payload, edges.cost FROM edges "
+                    + "JOIN nodes ON nodes.id = edges.target WHERE edges.source = ?",
+                [.text(row.id.uuidString)]
+            ) { statement in
+                var targets: [UUID] = []
+                var payloads: [Data] = []
+                var costs: [Data] = []
+                while try database.next(statement) {
+                    targets.append(try database.uuid(statement, column: 0))
+                    payloads.append(try database.data(statement, column: 1))
+                    costs.append(try database.data(statement, column: 2))
+                }
+                return SQLiteRawAdjacency(
+                    id: row.id,
+                    payload: row.payload,
+                    targets: targets,
+                    targetPayloads: payloads,
+                    costs: costs
+                )
+            }
+        }
+        return (sources, last)
     }
 
     /// Read initial nodes in insertion order.

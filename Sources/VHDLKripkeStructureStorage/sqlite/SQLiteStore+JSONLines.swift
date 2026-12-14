@@ -61,7 +61,7 @@ struct SQLiteExportEdgeCursor: Sendable {
 extension SQLiteStore {
     /// A decoder matching the store's payload encoding.
     @inlinable
-    static func makeDecoder() -> JSONDecoder {
+    package static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.nonConformingFloatDecodingStrategy = .convertFromString(
             positiveInfinity: "+Infinity",
