@@ -13,12 +13,12 @@ extension StoreJobProcessor {
             return false
         }
         self.progress.phase("Preparing GPU tables...")
-        let profile = ProcessInfo.processInfo.environment["VHDL_KRIPKE_PROFILE"] == "1"
+        let options = try StoreGPUProfileOptions(environment: ProcessInfo.processInfo.environment)
         guard
             var input = try await StoreGPUInput.prepare(
                 arrangement: self.arrangement,
                 components: self.components,
-                profile: profile,
+                profile: options.enabled,
                 progress: { stage, done, total in
                     await self.reportGPUPreparation(stage: stage, done: done, total: total)
                 }
@@ -40,6 +40,10 @@ extension StoreJobProcessor {
             self.progress.phase("Initial nodes cannot be packed for the GPU; falling back to CPU.")
             return false
         }
+        if let pages = options.walAutoCheckpointPages {
+            try await options.apply(to: self.output)
+            self.progress.phase("SQLite automatic WAL checkpoint threshold set to \(pages) pages.")
+        }
         self.progress.phase("Exploring on the GPU...")
         input.releaseShaderTables()
         let sink = StoreGPUOutput(
@@ -47,7 +51,7 @@ extension StoreJobProcessor {
             components: self.components,
             input: input,
             output: self.output,
-            profile: profile
+            profile: options.enabled
         )
         try await expander.exploreStreaming(
             initialKeys: keys,

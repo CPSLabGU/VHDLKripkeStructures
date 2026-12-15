@@ -72,9 +72,8 @@ packed output in dynamically growing Metal buffers and only spills when the devi
 buffer limits, or allocations require it. The default budget leaves a quarter of the device's recommended
 working set as headroom for traversal growth. Remaining output is dumped after exploration completes.
 The dump decodes complete source lists in bounded batches rather than creating a whole CPU graph.
-SQLite writes use batches of up to 16,384 sources and 131,072 targets to reduce transaction overhead;
-other stores use smaller batches. A single high-degree source may exceed the target limit. Larger SQLite
-batches require more temporary memory and can increase transaction and cancellation latency.
+Writes use batches of up to 4,096 sources and 32,768 targets. A single high-degree source may exceed
+the target limit.
 Unsupported GPU preparation falls back to store-based CPU folding.
 Write progress identifies why cached output is being written and whether exploration will resume.
 Its count and ETA apply to the current write phase, not to the total graph or later exploration.
@@ -92,6 +91,15 @@ reports SQLite adjacency reads and decoding separately; other store reads includ
 Component node-ID loading is not included in the preparation breakdown.
 Profiling adds overhead and is disabled by default. It applies to GPU store-to-store folding, not CPU
 fallback or standalone storage operations.
+
+To compare automatic WAL checkpoint thresholds without changing the batch size, set
+`VHDL_KRIPKE_WAL_AUTOCHECKPOINT_PAGES` to a positive page count in the GPU folding process, for example
+`VHDL_KRIPKE_PROFILE=1 VHDL_KRIPKE_WAL_AUTOCHECKPOINT_PAGES=8192 your-command`. This changes only the
+output SQLite connection's threshold; without it SQLite's default is retained. Profile output reports the
+actual threshold and page size. Compare equivalent runs on fresh output databases, including total time and
+peak WAL size. A larger threshold can increase disk usage and, with SQLite's existing `synchronous=NORMAL`,
+the amount of committed work vulnerable to power loss. Long-lived readers or large transactions can cause
+the WAL to exceed the threshold. WAL file length is not necessarily the amount awaiting checkpoint.
 
 Component stores must stay immutable and must not share physical storage with the output, even through
 different SQLite connections or wrappers. The output requires exclusive access and is reset before

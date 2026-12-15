@@ -277,6 +277,22 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try !database.statement("SELECT 1 FROM sample WHERE value = 2") { try database.next($0) })
     }
 
+    /// Checkpoint thresholds are connection-local and invalid values do not change them.
+    @Test("SQLite checkpoint experiments preserve the setting on invalid input.")
+    func checkpointSettings() async throws {
+        let store = try SQLiteStore()
+        let initial = try await store.walCheckpointSettings()
+        #expect(initial.pageSize > 0)
+        try await store.setWALAutoCheckpoint(pages: 8192)
+        let configured = try await store.walCheckpointSettings()
+        #expect(configured.pages == 8192)
+        #expect(configured.pageSize == initial.pageSize)
+        await #expect(throws: StorageError.self) { try await store.setWALAutoCheckpoint(pages: 0) }
+        await #expect(throws: StorageError.self) { try await store.setWALAutoCheckpoint(pages: -1) }
+        #expect(try await store.walCheckpointSettings().pages == 8192)
+        await store.close()
+    }
+
     /// Force a mid-batch SQLite failure to verify source, target, and edge rollback.
     @Test("SQLite errors roll back all mutations in a batch.")
     func rollback() async throws {

@@ -266,6 +266,29 @@ public actor SQLiteStore: KripkeStructureStore {
         return (try size(fileURL), walSize)
     }
 
+    /// Set the connection's automatic checkpoint threshold without changing synchronous mode.
+    package func setWALAutoCheckpoint(pages: Int) throws {
+        guard pages > 0, pages <= Int(Int32.max) else {
+            throw StorageError.invalidInput(message: "WAL checkpoint threshold must be a positive 32-bit integer.")
+        }
+        let database = try self.database
+        try database.execute("PRAGMA wal_autocheckpoint = \(pages)")
+    }
+
+    /// Read the connection's automatic checkpoint threshold and database page size.
+    package func walCheckpointSettings() throws -> (pages: Int64, pageSize: Int64) {
+        let database = try self.database
+        func read(_ pragma: String) throws -> Int64 {
+            try database.statement(pragma) {
+                guard try database.next($0) else {
+                    throw StorageError.corruptedStore(message: "SQLite checkpoint setting is missing.")
+                }
+                return sqlite3_column_int64($0, 0)
+            }
+        }
+        return (try read("PRAGMA wal_autocheckpoint"), try read("PRAGMA page_size"))
+    }
+
     /// Append distinct edges, interning targets and returning one UUID per input edge.
     @discardableResult
     public func addEdges(node: UUID, edges: [Edge]) throws -> [NodeView] {

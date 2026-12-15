@@ -20,27 +20,57 @@ struct StoreProcessorGPUInputTests {
             #expect(StoreGPUBatchLimits.standard.next(from: 0, counts: counts).end == 4_096)
             while sourceOffset < counts.count {
                 let batch = limits.next(from: sourceOffset, counts: counts)
-                #expect(batch.end - sourceOffset <= 16_384)
-                #expect(batch.targets <= 131_072)
+                #expect(batch.end - sourceOffset <= 4_096)
+                #expect(batch.targets <= 32_768)
                 sourceOffset = batch.end
                 batches += 1
             }
         }
-        #expect(batches == 4)
-        [UInt32(131_071), 1, 1].withUnsafeBufferPointer { counts in
+        #expect(batches == 16)
+        [UInt32(32_767), 1, 1].withUnsafeBufferPointer { counts in
             let first = limits.next(from: 0, counts: counts)
             #expect(first.end == 2)
-            #expect(first.targets == 131_072)
+            #expect(first.targets == 32_768)
             #expect(limits.next(from: first.end, counts: counts).end == 3)
         }
-        [UInt32(131_073), 0].withUnsafeBufferPointer { counts in
+        [UInt32(32_769), 0].withUnsafeBufferPointer { counts in
             let first = limits.next(from: 0, counts: counts)
             #expect(first.end == 1)
-            #expect(first.targets == 131_073)
+            #expect(first.targets == 32_769)
             let second = limits.next(from: first.end, counts: counts)
             #expect(second.end == 2)
             #expect(second.targets == 0)
         }
+    }
+
+    /// Validate checkpoint experiments before modifying an output connection.
+    @Test("GPU checkpoint profiling options accept only positive page counts.")
+    func testCheckpointProfileOptions() async throws {
+        let defaults = try StoreGPUProfileOptions(environment: [:])
+        #expect(!defaults.enabled)
+        #expect(defaults.walAutoCheckpointPages == nil)
+        let enabled = try StoreGPUProfileOptions(environment: [
+            "VHDL_KRIPKE_PROFILE": "1",
+            "VHDL_KRIPKE_WAL_AUTOCHECKPOINT_PAGES": "8192",
+        ])
+        #expect(enabled.enabled)
+        #expect(enabled.walAutoCheckpointPages == 8192)
+        for value in ["", "0", "-1", "invalid", "2147483648"] {
+            #expect(throws: StorageError.self) {
+                try StoreGPUProfileOptions(environment: ["VHDL_KRIPKE_WAL_AUTOCHECKPOINT_PAGES": value])
+            }
+        }
+        let output = try SQLiteStore()
+        let other = try SQLiteStore()
+        let otherSettings = try await other.walCheckpointSettings()
+        try await enabled.apply(to: output)
+        #expect(try await output.walCheckpointSettings().pages == 8192)
+        #expect(try await other.walCheckpointSettings().pages == otherSettings.pages)
+        try await defaults.apply(to: output)
+        #expect(try await output.walCheckpointSettings().pages == 8192)
+        await #expect(throws: StorageError.self) { try await enabled.apply(to: InMemoryStore()) }
+        await output.close()
+        await other.close()
     }
 
     /// Verify estimates for known and evolving totals.

@@ -281,6 +281,12 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
             } catch {
                 text += " | database file sizes unavailable: \(error)"
             }
+            do {
+                let settings = try await sqlite.walCheckpointSettings()
+                text += " | WAL autocheckpoint \(settings.pages) pages, page size \(settings.pageSize) bytes"
+            } catch {
+                text += " | WAL checkpoint settings unavailable: \(error)"
+            }
         }
         FileHandle.standardOutput.write(Data("\n\(ProgressOutput.message(text))\n".utf8))
     }

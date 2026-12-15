@@ -2,8 +2,8 @@
 struct StoreGPUBatchLimits: Sendable {
     /// Bounds for stores using the general value-based insertion path.
     static let standard = StoreGPUBatchLimits(sources: 4_096, targets: 32_768)
-    /// Larger transactions amortize SQLite commit and checkpoint overhead.
-    static let sqlite = StoreGPUBatchLimits(sources: 16_384, targets: 131_072)
+    /// SQLite uses the same bounds after larger transactions regressed performance.
+    static let sqlite = standard
 
     /// Maximum source lists in a batch.
     let sources: Int
