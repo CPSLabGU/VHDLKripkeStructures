@@ -23,6 +23,8 @@ private struct StoreGPUComponentCache {
 
 /// Cumulative timings and attempted work for successfully written SQLite batches.
 struct StoreGPUWriteProfile: Sendable {
+    /// Successfully committed batches.
+    var batches = 0
     /// Source lists passed to committed batches.
     var sources = 0
     /// Packed keys not previously processed by this sink.
@@ -41,6 +43,10 @@ struct StoreGPUWriteProfile: Sendable {
     var nodeSeconds: TimeInterval = 0
     /// Time resolving and inserting edges within transactions.
     var edgeSeconds: TimeInterval = 0
+    /// Time starting transactions.
+    var beginSeconds: TimeInterval = 0
+    /// Time committing transactions, including automatic WAL checkpoints.
+    var commitSeconds: TimeInterval = 0
     /// Time spent in complete transactions.
     var transactionSeconds: TimeInterval = 0
 
@@ -50,16 +56,17 @@ struct StoreGPUWriteProfile: Sendable {
         let keyRate = self.sinkSeconds > 0 ? Double(self.incoming) / self.sinkSeconds : 0
         let edgeRate = self.sinkSeconds > 0 ? Double(self.edges) / self.sinkSeconds : 0
         let overhead = max(0, self.transactionSeconds - self.nodeSeconds - self.edgeSeconds)
-        return "SQLite write profile: \(ProgressOutput.number(self.sources)) sources, "
+        return "SQLite write profile: \(ProgressOutput.number(self.batches)) batches, "
+            + "\(ProgressOutput.number(self.sources)) sources, "
             + "\(ProgressOutput.number(self.incoming)) incoming keys, "
             + "\(ProgressOutput.number(self.edges)) attempted edges | "
             + String(
                 format: "%.1f sources/s, %.1f keys/s, %.1f edges/s; "
                     + "sink %.2fs, component loading %.2fs, node encoding %.2fs, SQLite wait %.2fs "
-                    + "(nodes %.2fs, edges %.2fs, transaction overhead %.2fs)",
+                    + "(nodes %.2fs, edges %.2fs, transaction overhead %.2fs: BEGIN %.2fs, COMMIT %.2fs)",
                 rate, keyRate, edgeRate, self.sinkSeconds, self.componentLoadSeconds,
                 self.nodeEncodingSeconds, self.sqliteWaitSeconds,
-                self.nodeSeconds, self.edgeSeconds, overhead
+                self.nodeSeconds, self.edgeSeconds, overhead, self.beginSeconds, self.commitSeconds
             )
     }
 }
@@ -131,6 +138,7 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
         if let sqlite = self.output as? SQLiteStore {
             try await self.writeIndexed(batch, keys: keys, to: sqlite)
             if self.profile != nil {
+                self.profile?.batches += 1
                 self.profile?.sources += batch.sources.count
                 self.profile?.edges += batch.targets.count
                 self.profile?.sinkSeconds += ProcessInfo.processInfo.systemUptime - started
@@ -249,6 +257,8 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
             self.profile?.sqliteWaitSeconds += ProcessInfo.processInfo.systemUptime - sqliteStart
             self.profile?.nodeSeconds += timings.nodeSeconds
             self.profile?.edgeSeconds += timings.edgeSeconds
+            self.profile?.beginSeconds += timings.beginSeconds
+            self.profile?.commitSeconds += timings.commitSeconds
             self.profile?.transactionSeconds += timings.transactionSeconds
         }
         for (key, id) in zip(incoming, result.ids) { self.storedIDs[key] = id }

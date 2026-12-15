@@ -197,7 +197,16 @@ public actor SQLiteStore: KripkeStructureStore {
         let database = try self.database
         let started = profile ? ProcessInfo.processInfo.systemUptime : 0
         var timings = SQLiteBatchProfile()
-        let ids = try database.transaction {
+        let recordTransaction: ((TimeInterval, TimeInterval) -> Void)?
+        if profile {
+            recordTransaction = { begin, commit in
+                timings.beginSeconds = begin
+                timings.commitSeconds = commit
+            }
+        } else {
+            recordTransaction = nil
+        }
+        let ids = try database.transaction(profile: recordTransaction) {
             let nodeStarted = profile ? ProcessInfo.processInfo.systemUptime : 0
             let ids = try nodes.map { try self.intern($0, database: database) }
             if profile { timings.nodeSeconds = ProcessInfo.processInfo.systemUptime - nodeStarted }

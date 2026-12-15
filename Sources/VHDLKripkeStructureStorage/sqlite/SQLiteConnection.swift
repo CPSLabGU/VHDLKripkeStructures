@@ -126,11 +126,20 @@ final class SQLiteConnection {
     }
 
     /// Run an atomic operation without suspending the owning actor.
-    func transaction<Result>(_ body: () throws -> Result) throws -> Result {
+    func transaction<Result>(
+        profile: ((TimeInterval, TimeInterval) -> Void)? = nil,
+        _ body: () throws -> Result
+    ) throws -> Result {
+        let beginStart = profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
         try self.execute("BEGIN IMMEDIATE")
+        let beginSeconds = profile == nil ? 0 : ProcessInfo.processInfo.systemUptime - beginStart
         do {
             let result = try body()
+            let commitStart = profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
             try self.execute("COMMIT")
+            if let profile {
+                profile(beginSeconds, ProcessInfo.processInfo.systemUptime - commitStart)
+            }
             return result
         } catch {
             if sqlite3_get_autocommit(self.handle) == 0 {

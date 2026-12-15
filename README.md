@@ -72,6 +72,9 @@ packed output in dynamically growing Metal buffers and only spills when the devi
 buffer limits, or allocations require it. The default budget leaves a quarter of the device's recommended
 working set as headroom for traversal growth. Remaining output is dumped after exploration completes.
 The dump decodes complete source lists in bounded batches rather than creating a whole CPU graph.
+SQLite writes use batches of up to 16,384 sources and 131,072 targets to reduce transaction overhead;
+other stores use smaller batches. A single high-degree source may exceed the target limit. Larger SQLite
+batches require more temporary memory and can increase transaction and cancellation latency.
 Unsupported GPU preparation falls back to store-based CPU folding.
 Write progress identifies why cached output is being written and whether exploration will resume.
 Its count and ETA apply to the current write phase, not to the total graph or later exploration.
@@ -82,8 +85,9 @@ For example, launch a terminal program with `VHDL_KRIPKE_PROFILE=1 your-command`
 the Xcode scheme's environment. Write measurements count source lists, incoming packed keys and attempted
 edges (not necessarily distinct inserted nodes or edges). Sink
 throughput uses active batch time; SQLite wait includes transaction time and actor scheduling. SQLite
-node and edge timings are parts of the transaction, and the reported transaction overhead includes
-begin and commit. Database and WAL sizes are file lengths sampled at each report. Preparation
+node and edge timings are parts of the transaction. Transaction overhead includes the separately reported
+`BEGIN` and `COMMIT` timings; `COMMIT` includes any automatic WAL checkpoint. Database and WAL sizes are
+file lengths sampled at each report. Preparation
 reports SQLite adjacency reads and decoding separately; other store reads include their decoding.
 Component node-ID loading is not included in the preparation breakdown.
 Profiling adds overhead and is disabled by default. It applies to GPU store-to-store folding, not CPU

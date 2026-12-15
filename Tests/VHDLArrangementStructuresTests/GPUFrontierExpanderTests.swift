@@ -117,6 +117,7 @@ struct GPUFrontierExpanderTests {  // swiftlint:disable:this type_body_length
             initialKeys: keys,
             isolation: MainActor.shared,
             outputCacheBudget: cacheBudget,
+            batchLimits: .sqlite,
             progress: { _, processed in lastProcessed = processed },
             beginWrite: { reason, total, pending, _ in
                 if let phaseTotal { #expect(phaseWritten == phaseTotal) }
@@ -135,8 +136,8 @@ struct GPUFrontierExpanderTests {  // swiftlint:disable:this type_body_length
                 batches += 1
                 phaseWritten += batch.sources.count
                 spilledBeforeCompletion = spilledBeforeCompletion || batch.pendingCount > 0
-                #expect(batch.sources.count <= 4096)
-                #expect(batch.targets.count <= 32768)
+                #expect(batch.sources.count <= StoreGPUBatchLimits.sqlite.sources)
+                #expect(batch.targets.count <= StoreGPUBatchLimits.sqlite.targets || batch.sources.count == 1)
                 try await sink.write(batch)
             }
         )

@@ -1082,6 +1082,7 @@ final class GPUFrontierExpander {
         isolation: isolated (any Actor)? = #isolation,
         outputCacheBudget: Int? = nil,
         cpuFrontierLimit: Int = 1024,
+        batchLimits: StoreGPUBatchLimits = .standard,
         progress: (Int, Int) async -> Void = { _, _ in },
         beginWrite: (StoreGPUWriteReason, Int, Int, Int) async -> Void = { _, _, _, _ in },
         resumeExploration: (Int, Int) async -> Void = { _, _ in },
@@ -1140,16 +1141,10 @@ final class GPUFrontierExpander {
             await beginWrite(reason, sourceCount, self.nodeCount - explored, explored)
             var sourceOffset = 0
             var targetOffset = 0
+            let countBuffer = UnsafeBufferPointer(start: countPointer, count: sourceCount)
             while sourceOffset < sourceCount {
                 try Task.checkCancellation()
-                var end = sourceOffset
-                var edges = 0
-                while end < sourceCount, end - sourceOffset < 4096,
-                    end == sourceOffset || edges + Int(countPointer[end]) <= 32768
-                {
-                    edges += Int(countPointer[end])
-                    end += 1
-                }
+                let (end, edges) = batchLimits.next(from: sourceOffset, counts: countBuffer)
                 let keys = self.nodeKeys.contents().bindMemory(to: UInt64.self, capacity: self.nodeCount)
                 let batch = StoreBatch(
                     sources: Array(

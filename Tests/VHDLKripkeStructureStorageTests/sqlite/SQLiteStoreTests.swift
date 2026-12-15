@@ -215,6 +215,12 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let ids = result.ids
         let profile = try #require(result.profile)
         #expect(profile.transactionSeconds >= profile.nodeSeconds + profile.edgeSeconds)
+        #expect(profile.beginSeconds >= 0)
+        #expect(profile.commitSeconds >= 0)
+        #expect(
+            profile.transactionSeconds
+                >= profile.beginSeconds + profile.nodeSeconds + profile.edgeSeconds + profile.commitSeconds
+        )
         let targetID = try #require(ids.last)
         #expect(ids == [sourceID, targetID, targetID])
         let unprofiled = try await store.addIndexedBatch(
@@ -239,7 +245,8 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
                         targets: [.incoming(0), .stored(UUID())],
                         cost: firstEdge.cost
                     )
-                ]
+                ],
+                profile: true
             )
         }
         let edges = try await store.edges(node: sourceID).legacyEdges
@@ -248,6 +255,26 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         #expect(try await store.id(node: missing) == nil)
         #expect(try await store.isInitial(node: sourceID))
         await store.close()
+    }
+
+    /// Transaction timing is emitted only after commit, and failures still roll back.
+    @Test("SQLite transaction profiling preserves rollback behavior.")
+    func transactionProfilingRollback() throws {
+        let database = try SQLiteConnection(path: ":memory:")
+        try database.execute("CREATE TABLE sample(value INTEGER)")
+        var completed = 0
+        try database.transaction(profile: { _, _ in completed += 1 }) {
+            try database.execute("INSERT INTO sample VALUES (1)")
+        }
+        #expect(throws: StorageError.self) {
+            try database.transaction(profile: { _, _ in completed += 1 }) {
+                try database.execute("INSERT INTO sample VALUES (2)")
+                throw StorageError.invalidInput(message: "Test rollback.")
+            }
+        }
+        #expect(completed == 1)
+        #expect(try database.statement("SELECT 1 FROM sample WHERE value = 1") { try database.next($0) })
+        #expect(try !database.statement("SELECT 1 FROM sample WHERE value = 2") { try database.next($0) })
     }
 
     /// Force a mid-batch SQLite failure to verify source, target, and edge rollback.

@@ -1,6 +1,7 @@
 #if canImport(Metal)
 import Foundation
 import Metal
+import VHDLKripkeStructureStorage
 
 /// GPU exploration for the independent store-only processor.
 extension StoreJobProcessor {
@@ -51,6 +52,7 @@ extension StoreJobProcessor {
         try await expander.exploreStreaming(
             initialKeys: keys,
             isolation: self,
+            batchLimits: self.output is SQLiteStore ? .sqlite : .standard,
             progress: { self.reportGPUProgress(pending: $0, processed: $1) },
             beginWrite: { reason, total, pending, processed in
                 self.progress.beginWrite(reason: reason, total: total, pending: pending, processed: processed)

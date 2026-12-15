@@ -9,6 +9,40 @@ import VHDLMachines
 @Suite
 struct StoreProcessorGPUInputTests {
 
+    /// Keep lists intact while respecting both limits, including oversized individual lists.
+    @Test("SQLite GPU batches bound sources and targets without splitting adjacency lists.")
+    func testSQLiteBatchLimits() {
+        let limits = StoreGPUBatchLimits.sqlite
+        let manySources = [UInt32](repeating: 1, count: 65_536)
+        var sourceOffset = 0
+        var batches = 0
+        manySources.withUnsafeBufferPointer { counts in
+            #expect(StoreGPUBatchLimits.standard.next(from: 0, counts: counts).end == 4_096)
+            while sourceOffset < counts.count {
+                let batch = limits.next(from: sourceOffset, counts: counts)
+                #expect(batch.end - sourceOffset <= 16_384)
+                #expect(batch.targets <= 131_072)
+                sourceOffset = batch.end
+                batches += 1
+            }
+        }
+        #expect(batches == 4)
+        [UInt32(131_071), 1, 1].withUnsafeBufferPointer { counts in
+            let first = limits.next(from: 0, counts: counts)
+            #expect(first.end == 2)
+            #expect(first.targets == 131_072)
+            #expect(limits.next(from: first.end, counts: counts).end == 3)
+        }
+        [UInt32(131_073), 0].withUnsafeBufferPointer { counts in
+            let first = limits.next(from: 0, counts: counts)
+            #expect(first.end == 1)
+            #expect(first.targets == 131_073)
+            let second = limits.next(from: first.end, counts: counts)
+            #expect(second.end == 2)
+            #expect(second.targets == 0)
+        }
+    }
+
     /// Verify estimates for known and evolving totals.
     @Test("Progress estimates handle unknown rates and changing totals.")
     func testProgressEstimates() {

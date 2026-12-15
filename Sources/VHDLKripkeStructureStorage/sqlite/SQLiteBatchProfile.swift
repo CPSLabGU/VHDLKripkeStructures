@@ -6,6 +6,10 @@ package struct SQLiteBatchProfile: Sendable {
     package var nodeSeconds: TimeInterval = 0
     /// Time spent resolving and inserting adjacency lists.
     package var edgeSeconds: TimeInterval = 0
+    /// Time spent opening the transaction.
+    package var beginSeconds: TimeInterval = 0
+    /// Time spent committing, including any automatic WAL checkpoint.
+    package var commitSeconds: TimeInterval = 0
     /// Time spent in the complete transaction, including begin and commit.
     package var transactionSeconds: TimeInterval = 0
 }
