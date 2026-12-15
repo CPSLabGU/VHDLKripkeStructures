@@ -252,15 +252,21 @@ struct KripkeStructureTests {  // swiftlint:disable:this type_body_length
         let prepared = try #require(
             try await StoreGPUInput.prepare(
                 arrangement: arrangement,
-                components: [.pingPong(): component]
+                components: [.pingPong(): component],
+                profile: true
             )
         )
+        let preparation = try #require(prepared.preparationProfile)
+        #expect(preparation.sources == graph.nodes.count)
+        #expect(preparation.edges == graph.edges.values.reduce(0) { $0 + $1.count })
+        #expect(preparation.description.contains("SQLite decoding"))
         let output = try SQLiteStore()
         let sink = StoreGPUOutput(
             arrangement: arrangement,
             components: [.pingPong(): component],
             input: prepared,
-            output: output
+            output: output,
+            profile: true
         )
         let scoped = Dictionary(
             uniqueKeysWithValues: graph.nodes.map {
@@ -286,6 +292,13 @@ struct KripkeStructureTests {  // swiftlint:disable:this type_body_length
         }
         await component.close()
         try await sink.write(try #require(replay))
+        let profile = try #require(await sink.profile)
+        #expect(profile.sources == graph.nodes.count + 1)
+        #expect(profile.incoming > 0)
+        #expect(profile.edges == graph.edges.values.reduce(0) { $0 + $1.count } + (replay?.targets.count ?? 0))
+        #expect(profile.sqliteWaitSeconds >= profile.transactionSeconds)
+        #expect(profile.description.contains("attempted edges"))
+        #expect(profile.description.contains("transaction overhead"))
         let initialNodes = graph.initialStates.compactMap { scoped[$0] }
         let initialIDs = try await output.ids(nodes: initialNodes)
         try await output.makeInitial(nodes: initialIDs.compactMap { $0 })
@@ -308,6 +321,7 @@ struct KripkeStructureTests {  // swiftlint:disable:this type_body_length
         await #expect(throws: (any Error).self) {
             try await sink.write(StoreGPUBatch(sources: [], counts: [], targets: [0]))
         }
+        #expect(await sink.profile?.sources == profile.sources)
         #expect(try await output.nodes(after: nil, limit: .max).items.count == before)
         await output.close()
     }

@@ -51,6 +51,9 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let edges = [self.edge(target), self.edge(target, cost: 2), self.edge(target)]
         let targets = try await store.addEdges(node: sourceID, edges: edges).map(\.id)
         try await store.makeInitial(node: sourceID)
+        let sizes = try #require(try await store.fileSizes())
+        #expect(sizes.database > 0)
+        #expect(sizes.wal > 0)
         await store.close()
 
         let reopened = try SQLiteStore(fileURL: file, reset: false)
@@ -198,7 +201,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
         let firstEdge = self.edge(target)
         let secondEdge = self.edge(target, cost: 2)
         let encoder = SQLiteStore.makeEncoder()
-        let ids = try await store.addIndexedBatch(
+        let result = try await store.addIndexedBatch(
             nodes: try [source, target, target].map { try SQLitePreparedNode(node: $0, encoder: encoder) },
             adjacency: [
                 SQLiteBatchAdjacency(
@@ -206,11 +209,15 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
                     targets: [.incoming(1), .incoming(2)],
                     cost: firstEdge.cost
                 )
-            ]
+            ],
+            profile: true
         )
+        let ids = result.ids
+        let profile = try #require(result.profile)
+        #expect(profile.transactionSeconds >= profile.nodeSeconds + profile.edgeSeconds)
         let targetID = try #require(ids.last)
         #expect(ids == [sourceID, targetID, targetID])
-        _ = try await store.addIndexedBatch(
+        let unprofiled = try await store.addIndexedBatch(
             nodes: [],
             adjacency: [
                 SQLiteBatchAdjacency(
@@ -220,6 +227,7 @@ struct SQLiteStoreTests {  // swiftlint:disable:this type_body_length
                 )
             ]
         )
+        #expect(unprofiled.profile.map { _ in true } == nil)
         let missing = try self.node(2)
         let preparedMissing = try SQLitePreparedNode(node: missing, encoder: encoder)
         await #expect(throws: SQLiteStoreError.self) {

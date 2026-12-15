@@ -8,6 +8,8 @@ import VHDLKripkeStructures
 public actor SQLiteStore: KripkeStructureStore {
     /// The connection, absent after explicit closure.
     private var connection: SQLiteConnection?
+    /// The backing file, absent for an in-memory store.
+    private let fileURL: URL?
     /// The encoder used for model payloads and deterministic lookup keys.
     let encoder: JSONEncoder
     /// The decoder used for stored model payloads.
@@ -42,6 +44,7 @@ public actor SQLiteStore: KripkeStructureStore {
         try Self.configure(database, reset: reset)
         self.encoder = Self.makeEncoder()
         self.decoder = Self.makeDecoder()
+        self.fileURL = fileURL
         self.connection = database
     }
 
@@ -188,11 +191,17 @@ public actor SQLiteStore: KripkeStructureStore {
     /// Returns the incoming nodes' UUIDs in input order, including equal node values.
     package func addIndexedBatch(
         nodes: [SQLitePreparedNode],
-        adjacency: [SQLiteBatchAdjacency]
-    ) throws -> [UUID] {
+        adjacency: [SQLiteBatchAdjacency],
+        profile: Bool = false
+    ) throws -> SQLiteIndexedBatchResult {
         let database = try self.database
-        return try database.transaction {
+        let started = profile ? ProcessInfo.processInfo.systemUptime : 0
+        var timings = SQLiteBatchProfile()
+        let ids = try database.transaction {
+            let nodeStarted = profile ? ProcessInfo.processInfo.systemUptime : 0
             let ids = try nodes.map { try self.intern($0, database: database) }
+            if profile { timings.nodeSeconds = ProcessInfo.processInfo.systemUptime - nodeStarted }
+            let edgeStarted = profile ? ProcessInfo.processInfo.systemUptime : 0
             func resolve(_ endpoint: SQLiteBatchEndpoint) throws -> UUID {
                 switch endpoint {
                 case .stored(let id):
@@ -218,8 +227,34 @@ public actor SQLiteStore: KripkeStructureStore {
                     )
                 }
             }
+            if profile { timings.edgeSeconds = ProcessInfo.processInfo.systemUptime - edgeStarted }
             return ids
         }
+        if profile { timings.transactionSeconds = ProcessInfo.processInfo.systemUptime - started }
+        return SQLiteIndexedBatchResult(ids: ids, profile: profile ? timings : nil)
+    }
+
+    /// Return the current database and WAL file sizes, or nil for an in-memory store.
+    package func fileSizes() throws -> (database: UInt64, wal: UInt64)? {
+        _ = try self.database
+        guard let fileURL else { return nil }
+        let manager = FileManager.default
+        func size(_ url: URL) throws -> UInt64 {
+            let attributes = try manager.attributesOfItem(atPath: url.path)
+            guard let value = attributes[.size] as? NSNumber else {
+                throw StorageError.corruptedStore(message: "Cannot determine SQLite file size.")
+            }
+            return value.uint64Value
+        }
+        let wal = URL(fileURLWithPath: fileURL.path + "-wal")
+        let walSize: UInt64
+        do {
+            walSize = try size(wal)
+        } catch let error as CocoaError
+        where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            walSize = 0
+        }
+        return (try size(fileURL), walSize)
     }
 
     /// Append distinct edges, interning targets and returning one UUID per input edge.

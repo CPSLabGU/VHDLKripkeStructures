@@ -21,6 +21,49 @@ private struct StoreGPUComponentCache {
     let parts: [[CombinedNodeBuilder.Part?]]
 }
 
+/// Cumulative timings and attempted work for successfully written SQLite batches.
+struct StoreGPUWriteProfile: Sendable {
+    /// Source lists passed to committed batches.
+    var sources = 0
+    /// Packed keys not previously processed by this sink.
+    var incoming = 0
+    /// Edges attempted by committed batches, including duplicates.
+    var edges = 0
+    /// Total active batch wall time.
+    var sinkSeconds: TimeInterval = 0
+    /// Time loading and preparing cached component parts.
+    var componentLoadSeconds: TimeInterval = 0
+    /// Time reconstructing and encoding incoming nodes.
+    var nodeEncodingSeconds: TimeInterval = 0
+    /// Time awaiting SQLite, including actor scheduling.
+    var sqliteWaitSeconds: TimeInterval = 0
+    /// Time interning incoming nodes within transactions.
+    var nodeSeconds: TimeInterval = 0
+    /// Time resolving and inserting edges within transactions.
+    var edgeSeconds: TimeInterval = 0
+    /// Time spent in complete transactions.
+    var transactionSeconds: TimeInterval = 0
+
+    /// Format cumulative work counts, rates and wall-clock timings.
+    var description: String {
+        let rate = self.sinkSeconds > 0 ? Double(self.sources) / self.sinkSeconds : 0
+        let keyRate = self.sinkSeconds > 0 ? Double(self.incoming) / self.sinkSeconds : 0
+        let edgeRate = self.sinkSeconds > 0 ? Double(self.edges) / self.sinkSeconds : 0
+        let overhead = max(0, self.transactionSeconds - self.nodeSeconds - self.edgeSeconds)
+        return "SQLite write profile: \(ProgressOutput.number(self.sources)) sources, "
+            + "\(ProgressOutput.number(self.incoming)) incoming keys, "
+            + "\(ProgressOutput.number(self.edges)) attempted edges | "
+            + String(
+                format: "%.1f sources/s, %.1f keys/s, %.1f edges/s; "
+                    + "sink %.2fs, component loading %.2fs, node encoding %.2fs, SQLite wait %.2fs "
+                    + "(nodes %.2fs, edges %.2fs, transaction overhead %.2fs)",
+                rate, keyRate, edgeRate, self.sinkSeconds, self.componentLoadSeconds,
+                self.nodeEncodingSeconds, self.sqliteWaitSeconds,
+                self.nodeSeconds, self.edgeSeconds, overhead
+            )
+    }
+}
+
 /// Decodes one GPU batch at a time, retaining only stored identities between SQLite writes.
 actor StoreGPUOutput<Store: KripkeStructureStore> {
     /// The arrangement being composed.
@@ -37,19 +80,26 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
     private var componentParts: [[CombinedNodeBuilder.Part?]]
     /// Arrangement lookups computed on first use.
     private var builder: CombinedNodeBuilder?
+    /// Optional measurements for completed SQLite batches.
+    private(set) var profile: StoreGPUWriteProfile?
+    /// Last time a profile was printed.
+    private var lastProfileReport: TimeInterval
 
     /// Create a sink for the serial stream of GPU batches.
     init(
         arrangement: Arrangement,
         components: [LLFSMInstance: any KripkeStructureStore],
         input: StoreGPUInput,
-        output: Store
+        output: Store,
+        profile: Bool = false
     ) {
         self.arrangement = arrangement
         self.components = components
         self.input = input
         self.output = output
         self.componentParts = input.nodeIDs.map { Array(repeating: nil, count: $0.count) }
+        self.profile = profile && output is SQLiteStore ? StoreGPUWriteProfile() : nil
+        self.lastProfileReport = ProcessInfo.processInfo.systemUptime
     }
 
     /// Build the combined node for a packed key from cached component parts.
@@ -76,9 +126,16 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
         guard batch.sources.count == batch.counts.count else {
             throw StorageError.corruptedStore(message: "GPU source and count arrays do not match.")
         }
+        let started = self.profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
         let keys = Array(Set(batch.sources + batch.targets))
         if let sqlite = self.output as? SQLiteStore {
             try await self.writeIndexed(batch, keys: keys, to: sqlite)
+            if self.profile != nil {
+                self.profile?.sources += batch.sources.count
+                self.profile?.edges += batch.targets.count
+                self.profile?.sinkSeconds += ProcessInfo.processInfo.systemUptime - started
+                await self.reportProfile()
+            }
             return
         }
         let nodes = Dictionary(uniqueKeysWithValues: zip(keys, try await self.materialize(keys)))
@@ -158,7 +215,9 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
                 }
                 return SQLiteBatchAdjacency(source: source, targets: targets, cost: list.cost)
             }
+        let materializationStart = self.profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
         let components = try await self.loadComponents(incoming)
+        let encodingStart = self.profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
         let input = self.input
         let nodes = try await incoming.orderedChunkMap { chunk in
             let encoder = SQLiteStore.makeEncoder()
@@ -177,8 +236,43 @@ actor StoreGPUOutput<Store: KripkeStructureStore> {
             }
         }
         try Task.checkCancellation()
-        let ids = try await sqlite.addIndexedBatch(nodes: nodes, adjacency: adjacency)
-        for (key, id) in zip(incoming, ids) { self.storedIDs[key] = id }
+        let sqliteStart = self.profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
+        let result = try await sqlite.addIndexedBatch(
+            nodes: nodes,
+            adjacency: adjacency,
+            profile: self.profile != nil
+        )
+        if let timings = result.profile {
+            self.profile?.incoming += incoming.count
+            self.profile?.componentLoadSeconds += encodingStart - materializationStart
+            self.profile?.nodeEncodingSeconds += sqliteStart - encodingStart
+            self.profile?.sqliteWaitSeconds += ProcessInfo.processInfo.systemUptime - sqliteStart
+            self.profile?.nodeSeconds += timings.nodeSeconds
+            self.profile?.edgeSeconds += timings.edgeSeconds
+            self.profile?.transactionSeconds += timings.transactionSeconds
+        }
+        for (key, id) in zip(incoming, result.ids) { self.storedIDs[key] = id }
+    }
+
+    /// Print cumulative measurements periodically and at the end of exploration.
+    func reportProfile(force: Bool = false) async {
+        guard let profile = self.profile, profile.sources > 0 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard force || now - self.lastProfileReport >= 10 else { return }
+        self.lastProfileReport = now
+        var text = profile.description
+        if let sqlite = self.output as? SQLiteStore {
+            do {
+                if let sizes = try await sqlite.fileSizes() {
+                    text += " | database \(sizes.database) bytes, WAL \(sizes.wal) bytes"
+                } else {
+                    text += " | in-memory SQLite database"
+                }
+            } catch {
+                text += " | database file sizes unavailable: \(error)"
+            }
+        }
+        FileHandle.standardOutput.write(Data("\n\(ProgressOutput.message(text))\n".utf8))
     }
 
     /// Keep the value-based batch path for stores without indexed SQLite insertion.

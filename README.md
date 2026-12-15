@@ -76,6 +76,19 @@ Unsupported GPU preparation falls back to store-based CPU folding.
 Write progress identifies why cached output is being written and whether exploration will resume.
 Its count and ETA apply to the current write phase, not to the total graph or later exploration.
 
+Set `VHDL_KRIPKE_PROFILE=1` in the calling process to print GPU preparation timings and cumulative
+SQLite write timings approximately every ten seconds (when a batch or page completes) and at completion.
+For example, launch a terminal program with `VHDL_KRIPKE_PROFILE=1 your-command`, or set the variable in
+the Xcode scheme's environment. Write measurements count source lists, incoming packed keys and attempted
+edges (not necessarily distinct inserted nodes or edges). Sink
+throughput uses active batch time; SQLite wait includes transaction time and actor scheduling. SQLite
+node and edge timings are parts of the transaction, and the reported transaction overhead includes
+begin and commit. Database and WAL sizes are file lengths sampled at each report. Preparation
+reports SQLite adjacency reads and decoding separately; other store reads include their decoding.
+Component node-ID loading is not included in the preparation breakdown.
+Profiling adds overhead and is disabled by default. It applies to GPU store-to-store folding, not CPU
+fallback or standalone storage operations.
+
 Component stores must stay immutable and must not share physical storage with the output, even through
 different SQLite connections or wrappers. The output requires exclusive access and is reset before
 folding. Errors or cancellation can leave a partial output graph. Pending component UUID tuples and

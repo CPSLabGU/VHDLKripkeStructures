@@ -1,4 +1,5 @@
 #if canImport(Metal)
+import Foundation
 import Metal
 
 /// GPU exploration for the independent store-only processor.
@@ -11,10 +12,12 @@ extension StoreJobProcessor {
             return false
         }
         self.progress.phase("Preparing GPU tables...")
+        let profile = ProcessInfo.processInfo.environment["VHDL_KRIPKE_PROFILE"] == "1"
         guard
             var input = try await StoreGPUInput.prepare(
                 arrangement: self.arrangement,
                 components: self.components,
+                profile: profile,
                 progress: { stage, done, total in
                     await self.reportGPUPreparation(stage: stage, done: done, total: total)
                 }
@@ -22,6 +25,9 @@ extension StoreJobProcessor {
         else {
             self.progress.phase("Arrangement exceeds GPU key limits; falling back to CPU.")
             return false
+        }
+        if let measurements = input.preparationProfile {
+            ProgressOutput.log(measurements.description)
         }
         self.progress.phase("Compiling GPU kernels...")
         guard let expander = GPUFrontierExpander(storeInput: input) else {
@@ -39,7 +45,8 @@ extension StoreJobProcessor {
             arrangement: self.arrangement,
             components: self.components,
             input: input,
-            output: self.output
+            output: self.output,
+            profile: profile
         )
         try await expander.exploreStreaming(
             initialKeys: keys,
@@ -56,6 +63,7 @@ extension StoreJobProcessor {
                 self.progress.reportWritten(sources: batch.sources.count)
             }
         )
+        await sink.reportProfile(force: true)
         return true
     }
 }

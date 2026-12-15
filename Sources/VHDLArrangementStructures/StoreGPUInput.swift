@@ -34,6 +34,43 @@ private struct StoreGPUEncodingContext {
     var values: [SignalLiteral: Int32] = [:]
 }
 
+/// Aggregated wall-clock timings for component adjacency preparation.
+struct StoreGPUPreparationProfile: Sendable {
+    /// Source adjacency lists read.
+    var sources = 0
+    /// Edges read from the component stores.
+    var edges = 0
+    /// Wall time reading raw adjacency from SQLite.
+    var sqliteReadSeconds: TimeInterval = 0
+    /// Wall time decoding SQLite payloads.
+    var sqliteDecodeSeconds: TimeInterval = 0
+    /// Wall time reading and decoding other stores.
+    var otherReadSeconds: TimeInterval = 0
+    /// Wall time encoding GPU input tables.
+    var encodingSeconds: TimeInterval = 0
+    /// Last periodic reporting time.
+    private var lastReport = ProcessInfo.processInfo.systemUptime
+
+    /// Format cumulative preparation measurements.
+    var description: String {
+        "GPU preparation profile: \(ProgressOutput.number(self.sources)) sources, "
+            + "\(ProgressOutput.number(self.edges)) edges | "
+            + String(
+                format: "SQLite reads %.2fs, SQLite decoding %.2fs, "
+                    + "other store reads %.2fs, table encoding %.2fs",
+                self.sqliteReadSeconds, self.sqliteDecodeSeconds, self.otherReadSeconds, self.encodingSeconds
+            )
+    }
+
+    /// Emit measurements periodically during long preparation stages.
+    mutating func reportIfDue() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - self.lastReport >= 10 else { return }
+        self.lastReport = now
+        FileHandle.standardOutput.write(Data("\n\(ProgressOutput.message(self.description))\n".utf8))
+    }
+}
+
 /// A bounded set of complete GPU adjacency lists expressed as packed keys.
 @usableFromInline
 struct StoreGPUBatch: Sendable {
@@ -106,11 +143,14 @@ struct StoreGPUInput: Sendable {
     @usableFromInline var maxEdges = 1
     /// Number of global variables used by the shader.
     @usableFromInline var globalCount = 0
+    /// Optional aggregate preparation measurements.
+    var preparationProfile: StoreGPUPreparationProfile?
 
     /// Prepare shader tables from stable component stores; return nil for unsupported key geometry.
     static func prepare(
         arrangement: Arrangement,
         components: [LLFSMInstance: any KripkeStructureStore],
+        profile: Bool = false,
         progress: @Sendable (_ stage: String, _ done: Int, _ total: Int) async -> Void = { _, _, _ in }
     ) async throws -> Self? {
         let instances = arrangement.allInstances.sorted { $0.name < $1.name }
@@ -150,6 +190,7 @@ struct StoreGPUInput: Sendable {
         var context = StoreGPUEncodingContext(arrangement: arrangement, globals: globals)
         let total = result.nodeIDs.reduce(0) { $0 + $1.count }
         var encoded = 0
+        var measurements: StoreGPUPreparationProfile? = profile ? StoreGPUPreparationProfile() : nil
         await progress("Encoding component nodes", encoded, total)
         for (index, instance) in instances.enumerated() {
             guard let store = components[instance] else {
@@ -163,10 +204,12 @@ struct StoreGPUInput: Sendable {
                     context: &context,
                     encoded: &encoded,
                     total: total,
+                    profile: &measurements,
                     progress: progress
                 )
             else { return nil }
         }
+        result.preparationProfile = measurements
         return result
     }
 
@@ -235,6 +278,7 @@ struct StoreGPUInput: Sendable {
         context: inout StoreGPUEncodingContext,
         encoded: inout Int,
         total: Int,
+        profile: inout StoreGPUPreparationProfile?,
         progress: @Sendable (_ stage: String, _ done: Int, _ total: Int) async -> Void
     ) async throws -> Bool {
         let base = self.edgeStarts.count
@@ -256,12 +300,24 @@ struct StoreGPUInput: Sendable {
             try Task.checkCancellation()
             let pages: [EdgePage]
             if let sqlite {
+                let readStart = profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
                 let raw = try await sqlite.rawAdjacency(after: sequence, limit: min(4096, count - start))
+                if profile != nil {
+                    profile?.sqliteReadSeconds += ProcessInfo.processInfo.systemUptime - readStart
+                }
                 sequence = raw.last
+                let decodeStart = profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
                 pages = try await Self.decode(raw.sources)
+                if profile != nil {
+                    profile?.sqliteDecodeSeconds += ProcessInfo.processInfo.systemUptime - decodeStart
+                }
             } else {
                 let ids = Array(self.nodeIDs[index][start..<(start + min(1024, count - start))])
+                let readStart = profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
                 pages = try await store.edges(nodes: ids)
+                if profile != nil {
+                    profile?.otherReadSeconds += ProcessInfo.processInfo.systemUptime - readStart
+                }
             }
             let end = start + pages.count
             guard !pages.isEmpty, end <= count,
@@ -269,6 +325,7 @@ struct StoreGPUInput: Sendable {
             else {
                 throw StorageError.corruptedStore(message: "Component store changed during GPU setup.")
             }
+            let encodeStart = profile == nil ? 0 : ProcessInfo.processInfo.systemUptime
             for (offset, page) in pages.enumerated() {
                 try self.encode(
                     StoreGPUComponentSource(
@@ -283,6 +340,12 @@ struct StoreGPUInput: Sendable {
                     ),
                     context: &context
                 )
+            }
+            if profile != nil {
+                profile?.encodingSeconds += ProcessInfo.processInfo.systemUptime - encodeStart
+                profile?.sources += pages.count
+                profile?.edges += pages.reduce(0) { $0 + $1.edges.count }
+                profile?.reportIfDue()
             }
             encoded += end - start
             await progress("Encoding component nodes", encoded, total)
